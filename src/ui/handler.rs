@@ -41,16 +41,14 @@ pub fn setup(
                 match event {
                     PluginUiEvent::NewSearch(seq) => {
                         current_display_seq = seq;
-                        let mut child = plugins_box.first_child();
-                        let mut to_remove = Vec::new();
-                        while let Some(c) = child {
-                            if c.has_css_class("processing") {
-                                to_remove.push(c.clone());
-                            }
-                            child = c.next_sibling();
-                        }
-                        for c in to_remove {
+                        while let Some(c) = plugins_box.first_child() {
                             plugins_box.remove(&c);
+                        }
+                        if plugins_box.parent().is_some() {
+                            result_box.remove(&plugins_box);
+                        }
+                        if result_box.first_child().is_none() {
+                            scroll_container.set_visible(false);
                         }
                     }
                     PluginUiEvent::Processing {
@@ -70,7 +68,9 @@ pub fn setup(
                                 spinner.add_css_class(&plugin_name);
                                 spinner.add_css_class("processing");
                                 plugins_box.append(&spinner);
-                                result_box.append(&plugins_box);
+                                if plugins_box.parent().is_none() {
+                                    result_box.append(&plugins_box);
+                                }
                             } else {
                                 let mut child = plugins_box.first_child();
                                 let mut to_remove = Vec::new();
@@ -116,7 +116,9 @@ pub fn setup(
                             grid.widget.add_css_class(&plugin_name);
 
                             plugins_box.append(&grid.widget);
-                            result_box.append(&plugins_box);
+                            if plugins_box.parent().is_none() {
+                                result_box.append(&plugins_box);
+                            }
                         }
                     }
                     PluginUiEvent::ShowInfoBox {
@@ -130,7 +132,9 @@ pub fn setup(
                             let info = plugin_widgets::InfoBox::new(&title, &body);
                             info.widget.add_css_class(&plugin_name);
                             plugins_box.append(&info.widget);
-                            result_box.append(&plugins_box);
+                            if plugins_box.parent().is_none() {
+                                result_box.append(&plugins_box);
+                            }
                         }
                     }
                     PluginUiEvent::ShowConsole {
@@ -143,7 +147,9 @@ pub fn setup(
                             let console = plugin_widgets::Console::new(&command);
                             console.widget.add_css_class(&plugin_name);
                             plugins_box.append(&console.widget);
-                            result_box.append(&plugins_box);
+                            if plugins_box.parent().is_none() {
+                                result_box.append(&plugins_box);
+                            }
                         }
                     }
                     PluginUiEvent::Clear { plugin_name, seq } => {
