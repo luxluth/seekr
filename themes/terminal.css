@@ -1,0 +1,309 @@
+/* ============================================================
+   seekr — Terminal
+   Monospace everything, square corners, 1px rules, status-line
+   section headers, inverted-block selection, zero animation.
+
+   Default palette: Material 3 baseline (dark).
+   Everything below the palette uses the M3 color roles only, so
+   re-theming = editing the palette block. Values can be generated from
+   any seed color, e.g. with matugen or material-theme-builder.
+
+   Usage: copy to ~/.config/seekr/style.css
+   ============================================================ */
+
+/* ---------- palette (M3 color roles) ---------- */
+
+:root {
+  --primary: #D0BCFF;
+  --on-primary: #381E72;
+  --tertiary: #EFB8C8;
+  --on-tertiary: #492532;
+  --surface: #141218;
+  --on-surface: #E6E0E9;
+  --on-surface-variant: #CAC4D0;
+  --outline: #938F99;
+  --outline-variant: #49454F;
+  --surface-container-lowest: #0F0D13;
+}
+
+/* ---------- base ---------- */
+
+* {
+  font-family: "IosevkaTerm NFP", "IosevkaTerm Nerd Font", "Fantasque Sans Mono", monospace;
+  color: var(--on-surface);
+  transition: none;
+}
+
+/* The toplevel stays transparent: a solid window background makes GTK
+   mark the whole surface opaque, which paints rounded corners black.
+   The visible panel is drawn on `shell`, the window's only child. */
+window {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 0;
+}
+
+shell {
+  background: var(--surface);
+  border: 1px solid var(--outline);
+  border-radius: 4px;
+}
+
+/* ---------- prompt ---------- */
+
+/* The input area is a GtkOverlay with two stacked layers:
+     1. #completionBox (ghost text for @macros and /commands) — bottom
+     2. inputBox       (the text field)                       — top
+   inputBox must stay transparent or it hides the hints.
+   No vertical margin/padding/border on the overlay, inputBox or input:
+   seekr hard-codes their height to 60px, so vertical spacing pushes the
+   text off-center. The separator line lives on resultBox instead. */
+inputBox {
+  background: transparent;
+  padding: 0 16px;
+}
+
+inputBox.macro_mode {
+  padding-left: 10px;
+}
+
+#completionBox {
+  padding: 0 8px;
+}
+
+input,
+completionLabel {
+  caret-color: var(--primary);
+  font-size: 26px;
+}
+
+input selection {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+completionLabel {
+  color: var(--on-surface-variant);
+  opacity: 0.6;
+}
+
+input placeholder {
+  color: var(--on-surface-variant);
+  opacity: 0.7;
+}
+
+/* ---------- results ---------- */
+
+resultBox {
+  border-top: 1px solid var(--outline-variant);
+  padding: 0 0 4px;
+}
+
+/* section header = status line */
+title {
+  background: var(--primary);
+  color: var(--on-primary);
+  font-size: 12px;
+  font-weight: bold;
+  text-transform: uppercase;
+  padding: 1px 10px;
+  margin: 6px 0 2px;
+}
+
+tip {
+  font-size: 13px;
+  color: var(--on-surface-variant);
+  padding: 8px 16px;
+}
+
+entry,
+file {
+  margin: 0;
+  padding: 3px 14px;
+  border-radius: 0;
+  background: transparent;
+}
+
+entry:hover,
+file:hover {
+  background: alpha(var(--on-surface), 0.07);
+}
+
+/* selection = inverted block, like a TUI cursor line */
+entry.focused,
+file.focused {
+  background: var(--on-surface);
+}
+
+entry.focused *,
+file.focused * {
+  color: var(--surface);
+}
+
+entryIcon,
+fileIcon {
+  min-width: 32px;
+  min-height: 32px;
+  margin-right: 4px;
+}
+
+entryName,
+fileName {
+  font-size: 15px;
+  font-weight: bold;
+}
+
+entryDescription,
+fileDetails {
+  font-size: 13px;
+  opacity: 0.6;
+}
+
+/* ---------- calculator & units ---------- */
+
+mathResult,
+rinkResult {
+  border: 1px solid var(--outline-variant);
+  border-radius: 0;
+  padding: 6px;
+  margin: 8px 12px 4px;
+}
+
+mathResult .head,
+rinkResult .head {
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: bold;
+  text-transform: uppercase;
+}
+
+mathResult .answer_box,
+rinkResult .answer_box {
+  padding: 6px 10px;
+}
+
+mathResult .answer_box .answer {
+  font-size: 44px;
+  font-weight: bold;
+  color: var(--primary);
+}
+
+rinkResult .rink_exact {
+  background: var(--tertiary);
+  color: var(--on-tertiary);
+  border-radius: 0;
+  padding: 0 8px;
+  font-size: 14px;
+  font-weight: bold;
+}
+
+rinkResult .rink_value {
+  font-size: 30px;
+  font-weight: bold;
+  color: var(--primary);
+}
+
+rinkResult .rink_prop_key {
+  font-size: 13px;
+  color: var(--on-surface-variant);
+}
+
+rinkResult .rink_prop_val {
+  font-size: 14px;
+}
+
+rinkResult .rink_dimension {
+  font-size: 13px;
+  color: var(--on-surface-variant);
+  padding: 4px 10px;
+}
+
+/* ---------- macro mode indicator (brand colors kept) ---------- */
+
+macroHint {
+  margin: 14px 0;
+  padding: 0 8px;
+  border-radius: 0;
+  font-size: 18px;
+  font-weight: bold;
+  text-transform: uppercase;
+  background-color: #fabb05;
+  color: #222222;
+}
+
+macroHint.sh     { background-color: #181818; color: #ffffff; }
+macroHint.google { background-color: #1e90ff; color: #ffffff; }
+macroHint.ddg    { background-color: #de5833; color: #ffffff; }
+macroHint.ytb    { background-color: #ff0033; color: #ffffff; }
+macroHint.twitch { background-color: #a970ff; color: #ffffff; }
+
+/* ---------- plugin commands ---------- */
+
+commandsBox {
+  margin: 8px 12px;
+}
+
+commandPill {
+  background: transparent;
+  border: 1px solid var(--outline-variant);
+  border-radius: 0;
+  padding: 1px 10px;
+  font-size: 14px;
+}
+
+commandPill:hover {
+  border-color: var(--primary);
+}
+
+commandPill:hover,
+commandPill:hover * {
+  color: var(--primary);
+}
+
+commandPill.active {
+  background: var(--primary);
+  border-color: var(--primary);
+}
+
+commandPill.active,
+commandPill.active * {
+  color: var(--on-primary);
+}
+
+commandDescription {
+  font-size: 13px;
+  color: var(--on-surface-variant);
+  padding-left: 2px;
+}
+
+/* ---------- plugin widgets ---------- */
+
+imageGrid .subtitle {
+  font-size: 13px;
+  color: var(--on-surface-variant);
+  padding: 8px 16px;
+}
+
+infoBox .info_title {
+  font-size: 2rem;
+  font-weight: bold;
+  color: var(--primary);
+}
+
+infoBox .info_body,
+consoleBox .console_view {
+  background: var(--surface-container-lowest);
+  border: 1px solid var(--outline-variant);
+  border-radius: 0;
+  padding: 0.8em;
+  font-size: 13px;
+}
+
+/* ---------- scrollbar ---------- */
+
+scrollbar slider {
+  border-radius: 0;
+  min-width: 4px;
+  background: alpha(var(--on-surface), 0.3);
+}

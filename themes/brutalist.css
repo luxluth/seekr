@@ -1,0 +1,337 @@
+/* ============================================================
+   seekr — Brutalist
+   Heavy display type, zero radius, 2px ink rules, solid color
+   blocks, inverted states. No soft shadows, no animation.
+
+   Default palette: Material 3 baseline (dark).
+   Everything below the palette uses the M3 color roles only, so
+   re-theming = editing the palette block. Values can be generated from
+   any seed color, e.g. with matugen or material-theme-builder.
+
+   Usage: copy to ~/.config/seekr/style.css
+   ============================================================ */
+
+/* ---------- palette (M3 color roles) ---------- */
+
+:root {
+  --primary: #D0BCFF;
+  --on-primary: #381E72;
+  --tertiary: #EFB8C8;
+  --on-tertiary: #492532;
+  --surface: #141218;
+  --on-surface: #E6E0E9;
+  --on-surface-variant: #CAC4D0;
+  --surface-container-highest: #36343B;
+
+  --ink: 2px solid var(--on-surface);
+}
+
+/* ---------- base ---------- */
+
+* {
+  font-family: "Inter Display", "Inter", sans-serif;
+  color: var(--on-surface);
+  transition: none;
+}
+
+/* The toplevel stays transparent: a solid window background makes GTK
+   mark the whole surface opaque, which paints rounded corners black.
+   The visible panel is drawn on `shell`, the window's only child. */
+window {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 0;
+}
+
+shell {
+  background: var(--surface);
+  border: var(--ink);
+  border-radius: 0;
+}
+
+/* ---------- headline input ---------- */
+
+/* The input area is a GtkOverlay with two stacked layers:
+     1. #completionBox (ghost text for @macros and /commands) — bottom
+     2. inputBox       (the text field)                       — top
+   inputBox must stay transparent or it hides the hints.
+   No vertical margin/padding/border on the overlay, inputBox or input:
+   seekr hard-codes their height to 60px, so vertical spacing pushes the
+   text off-center. The rule under the input lives on resultBox. */
+inputBox {
+  background: transparent;
+  padding: 0 18px;
+}
+
+inputBox.macro_mode {
+  padding-left: 10px;
+}
+
+#completionBox {
+  padding: 0 10px;
+}
+
+input,
+completionLabel {
+  caret-color: var(--primary);
+  font-size: 34px;
+  font-weight: 900;
+  letter-spacing: -1px;
+}
+
+input selection {
+  background: var(--on-surface);
+  color: var(--surface);
+}
+
+completionLabel {
+  color: var(--on-surface-variant);
+  opacity: 0.45;
+}
+
+input placeholder {
+  color: var(--on-surface-variant);
+  opacity: 0.5;
+}
+
+/* ---------- results ---------- */
+
+resultBox {
+  border-top: var(--ink);
+  padding-bottom: 6px;
+}
+
+/* section header = magazine kicker with a heavy rule */
+title {
+  font-family: "IosevkaTerm NFP", "IosevkaTerm Nerd Font", monospace;
+  font-size: 12px;
+  font-weight: bold;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  border-bottom: var(--ink);
+  margin: 14px 14px 4px;
+  padding: 0 0 3px;
+}
+
+tip {
+  font-family: "IosevkaTerm NFP", "IosevkaTerm Nerd Font", monospace;
+  font-size: 13px;
+  color: var(--on-surface-variant);
+  padding: 10px 14px;
+}
+
+entry,
+file {
+  margin: 0 14px;
+  padding: 8px 10px;
+  border-radius: 0;
+  background: transparent;
+  border-bottom: 1px solid alpha(var(--on-surface), 0.15);
+}
+
+entry:hover,
+file:hover {
+  background: alpha(var(--on-surface), 0.08);
+}
+
+/* selected = solid block with an ink frame (inset, so nothing shifts) */
+entry.focused,
+file.focused {
+  background: var(--primary);
+  box-shadow: inset 0 0 0 2px var(--on-surface);
+}
+
+entry.focused *,
+file.focused * {
+  color: var(--on-primary);
+}
+
+entryIcon,
+fileIcon {
+  min-width: 40px;
+  min-height: 40px;
+  margin-right: 6px;
+}
+
+entryName,
+fileName {
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: -0.3px;
+}
+
+entryDescription,
+fileDetails {
+  font-family: "IosevkaTerm NFP", "IosevkaTerm Nerd Font", monospace;
+  font-size: 12px;
+  opacity: 0.7;
+}
+
+/* ---------- calculator & units: color block ---------- */
+
+mathResult,
+rinkResult {
+  background: var(--tertiary);
+  border: var(--ink);
+  border-radius: 0;
+  padding: 8px;
+  margin: 14px 14px 4px;
+}
+
+mathResult *,
+rinkResult * {
+  color: var(--on-tertiary);
+}
+
+mathResult .head,
+rinkResult .head {
+  font-family: "IosevkaTerm NFP", "IosevkaTerm Nerd Font", monospace;
+  font-size: 11px;
+  font-weight: bold;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+}
+
+mathResult .answer_box,
+rinkResult .answer_box {
+  padding: 4px 12px;
+}
+
+mathResult .answer_box .answer {
+  font-size: 68px;
+  font-weight: 900;
+  letter-spacing: -3px;
+}
+
+rinkResult .rink_value {
+  font-size: 36px;
+  font-weight: 900;
+  letter-spacing: -1px;
+}
+
+/* inverted tag inside the block */
+rinkResult .rink_exact {
+  background: var(--on-tertiary);
+  color: var(--tertiary);
+  border-radius: 0;
+  padding: 1px 10px;
+  font-family: "IosevkaTerm NFP", "IosevkaTerm Nerd Font", monospace;
+  font-size: 13px;
+  font-weight: bold;
+  text-transform: uppercase;
+}
+
+rinkResult .rink_prop_key {
+  font-family: "IosevkaTerm NFP", "IosevkaTerm Nerd Font", monospace;
+  font-size: 12px;
+  font-weight: bold;
+  text-transform: uppercase;
+}
+
+rinkResult .rink_prop_val {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+rinkResult .rink_dimension {
+  font-family: "IosevkaTerm NFP", "IosevkaTerm Nerd Font", monospace;
+  font-size: 12px;
+  padding: 4px 12px;
+}
+
+/* ---------- macro blocks (brand colors kept) ---------- */
+
+macroHint {
+  margin: 12px 0;
+  padding: 0 10px;
+  border: var(--ink);
+  border-radius: 0;
+  font-size: 20px;
+  font-weight: 900;
+  text-transform: uppercase;
+  background-color: #fabb05;
+  color: #222222;
+}
+
+macroHint.sh     { background-color: #181818; color: #ffffff; }
+macroHint.google { background-color: #1e90ff; color: #ffffff; }
+macroHint.ddg    { background-color: #de5833; color: #ffffff; }
+macroHint.ytb    { background-color: #ff0033; color: #ffffff; }
+macroHint.twitch { background-color: #a970ff; color: #ffffff; }
+
+/* ---------- plugin commands ---------- */
+
+commandsBox {
+  margin: 14px 14px 6px;
+}
+
+commandPill {
+  background: transparent;
+  border: var(--ink);
+  border-radius: 0;
+  padding: 2px 10px;
+  font-family: "IosevkaTerm NFP", "IosevkaTerm Nerd Font", monospace;
+  font-size: 13px;
+  font-weight: bold;
+}
+
+/* hover = full inversion */
+commandPill:hover {
+  background: var(--on-surface);
+}
+
+commandPill:hover,
+commandPill:hover * {
+  color: var(--surface);
+}
+
+commandPill.active {
+  background: var(--primary);
+}
+
+commandPill.active,
+commandPill.active * {
+  color: var(--on-primary);
+}
+
+commandDescription {
+  font-family: "IosevkaTerm NFP", "IosevkaTerm Nerd Font", monospace;
+  font-size: 12px;
+  color: var(--on-surface-variant);
+  padding-left: 2px;
+}
+
+/* ---------- plugin widgets ---------- */
+
+imageGrid .subtitle {
+  font-family: "IosevkaTerm NFP", "IosevkaTerm Nerd Font", monospace;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  padding: 10px 14px;
+}
+
+infoBox .info_title {
+  font-size: 2.6rem;
+  font-weight: 900;
+  letter-spacing: -1px;
+}
+
+infoBox .info_body,
+consoleBox .console_view {
+  background: var(--surface-container-highest);
+  border: var(--ink);
+  border-radius: 0;
+  padding: 0.9em;
+  font-family: "IosevkaTerm NFP", "IosevkaTerm Nerd Font", monospace;
+  font-size: 13px;
+}
+
+/* ---------- scrollbar ---------- */
+
+scrollbar slider {
+  border-radius: 0;
+  min-width: 6px;
+  background: var(--on-surface);
+}
