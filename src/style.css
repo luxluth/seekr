@@ -49,7 +49,9 @@ file {
 }
 
 entry:hover,
-file:hover {
+file:hover,
+entry.focused,
+file.focused {
   background: #303030;
 }
 

@@ -47,6 +47,7 @@ pub fn EntryButton(config: &Config, entry: AppEntry, sender: &Sender<SearchEvent
         tomanager,
         move |_| {
             entry.launch(term.clone(), args.clone());
+            let _ = tomanager.send(search::SearchEvent::Launched(entry.name.clone()));
             let _ = tomanager.send(search::SearchEvent::RequestClose);
         }
     ));

@@ -149,7 +149,9 @@ pub fn setup(
                             let mut child = plugins_box.first_child();
                             let mut to_remove = Vec::new();
                             while let Some(c) = child {
-                                if !c.has_css_class("processing") {
+                                if !c.has_css_class("processing")
+                                    && c.has_css_class(&plugin_name)
+                                {
                                     to_remove.push(c.clone());
                                 }
                                 child = c.next_sibling();

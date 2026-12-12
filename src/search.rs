@@ -4,11 +4,16 @@ use crate::indexer::{self, IndexerMsg};
 use fuzzy_matcher::FuzzyMatcher;
 use fuzzy_matcher::skim::SkimMatcherV2;
 use fuzzy_matcher::skim::SkimScoreConfig;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub enum SearchEvent {
     Term(String),
     Represent,
+    Launched(String),
     RequestClose,
 }
 
@@ -20,12 +25,60 @@ pub enum ManagerEvent {
     Close,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct FrecencyEntry {
+    count: u64,
+    last_used: u64,
+}
+
+fn frecency_path() -> PathBuf {
+    let mut path = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
+    path.push("seekr");
+    path.push("frecency.json");
+    path
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn load_frecency() -> HashMap<String, FrecencyEntry> {
+    let path = frecency_path();
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_frecency(map: &HashMap<String, FrecencyEntry>) {
+    let path = frecency_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string(map) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+fn frecency_bonus(entry: Option<&FrecencyEntry>, now: u64) -> i64 {
+    let Some(f) = entry else {
+        return 0;
+    };
+    let age_days = now.saturating_sub(f.last_used) as f64 / 86_400.0;
+    let recency = 1.0 / (1.0 + age_days * 0.1);
+    ((f.count as f64).ln_1p() * 500.0 * recency) as i64
+}
+
 pub struct SearchManager {
     rx: Receiver<SearchEvent>,
     outsender: async_channel::Sender<ManagerEvent>,
     matcher: SkimMatcherV2,
     entries: Vec<app::AppEntry>,
     indexer_tx: Sender<IndexerMsg>,
+    frecency: HashMap<String, FrecencyEntry>,
 }
 
 impl SearchManager {
@@ -53,6 +106,7 @@ impl SearchManager {
                     .score_config(score_cfg),
                 entries: app::collect_apps(),
                 indexer_tx,
+                frecency: load_frecency(),
             },
             (insender, outrx),
         )
@@ -65,21 +119,29 @@ impl SearchManager {
                     SearchEvent::Term(query) => {
                         let _ = self.outsender.send(ManagerEvent::Clear).await;
 
+                        let now = now_secs();
                         let mut entry_results: Vec<(app::AppEntry, i64)> = self
                             .entries
                             .iter()
                             .filter_map(|entry| {
-                                let entry = entry.clone();
-                                let score =
+                                let name_score =
                                     self.matcher.fuzzy_match(&entry.name, &query).unwrap_or(0);
-                                if score > 0 {
-                                    Some((entry, score))
+                                let desc_score = self
+                                    .matcher
+                                    .fuzzy_match(&entry.description, &query)
+                                    .unwrap_or(0)
+                                    / 2;
+                                let base_score = name_score.max(desc_score);
+                                if base_score > 0 {
+                                    let bonus =
+                                        frecency_bonus(self.frecency.get(&entry.name), now);
+                                    Some((entry.clone(), base_score + bonus))
                                 } else {
                                     None
                                 }
                             })
                             .collect();
-                        entry_results.sort_by(|(_, a), (_, b)| (b - a).cmp(a));
+                        entry_results.sort_by(|(_, a), (_, b)| b.cmp(a));
                         let entry_results: Vec<app::AppEntry> =
                             entry_results.into_iter().map(|(elem, _)| elem).collect();
 
@@ -132,6 +194,16 @@ impl SearchManager {
                         }
                     }
                     SearchEvent::Represent => self.entries = app::collect_apps(),
+                    SearchEvent::Launched(name) => {
+                        let now = now_secs();
+                        let item = self.frecency.entry(name).or_insert(FrecencyEntry {
+                            count: 0,
+                            last_used: now,
+                        });
+                        item.count = item.count.saturating_add(1);
+                        item.last_used = now;
+                        save_frecency(&self.frecency);
+                    }
                     SearchEvent::RequestClose => {
                         let _ = self.outsender.send(ManagerEvent::Close).await;
                         let _ = self.indexer_tx.send(IndexerMsg::Tick);

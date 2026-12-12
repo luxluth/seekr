@@ -30,3 +30,34 @@ _A place where to find or discover add-ons_
 In addition to the calculator, a built-in tool
 can be [rink](https://github.com/tiffany352/rink-rs/). Rink is a unit-aware calculator
 that allow to make queries like `3 feet to meters` -> `0.9144 meter (length)`
+
+## Bugs & Correctness
+
+- [x] Fix app search sort comparator in `src/search.rs` (`b.cmp(a)` instead of `(b - a).cmp(a)`)
+- [x] Scope `PluginUiEvent::Clear` in `src/ui/handler.rs` to only remove widgets belonging to `plugin_name`
+- [x] Register `Escape` key handler unconditionally in `src/main.rs` (not only under `gtk-layer-shell` on Wayland)
+- [x] Replace `dbus` crate single-instance handling (`src/bus.rs`) with `gtk::Application` (`HANDLES_COMMAND_LINE`) to avoid `.unwrap()` panics and hardcoded `/window/1` paths
+- [x] Properly shell-escape `{ENTRY}` in macros (`src/main.rs`) and `exec` in `.desktop` launches (`src/app.rs`)
+
+## UX & Keyboard Navigation
+
+- [x] Add `Up`/`Down` arrow-key navigation across app and file results, with `Enter` to launch the selected (or top) result
+- [x] Add `Tab` / `Right` key handling to accept `@macro` autocomplete suggestions from `completion_label`
+- [x] Match app descriptions in addition to names, and add frecency-based ranking persisted in `$XDG_DATA_HOME/seekr`
+
+## File Indexer & Search Performance
+
+- [ ] Implement incremental indexing in `src/indexer.rs` (store `mtime` in Tantivy schema, skip unchanged files on cold scan, and handle `FileRemoved` events)
+- [ ] Support substring/prefix matching for filenames (e.g., edge-ngram tokenizer or prefix/regex query)
+- [ ] Only reload Tantivy `IndexReader` after a successful commit rather than on every search
+- [ ] Debounce search input (`SearchEvent::Term` and `MessageToPlugins::Term`) by ~50-100ms
+
+## Plugin System
+
+- [ ] Isolate Lua VMs per plugin or use a bounded worker pool instead of spawning a thread per keystroke on a shared VM
+- [ ] Add hot-reload support for plugins, configuration, and `style.css` without restarting `seekr`
+
+## Code Quality & Testing
+
+- [ ] Replace `IN_MACRO_MODE` global and CSS-class macro key storage in `src/main.rs` with a dedicated `UiState` struct
+- [ ] Add unit and integration tests for config/macro parsing, `get_exec`, `should_index`, and search ranking

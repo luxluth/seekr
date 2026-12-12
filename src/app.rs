@@ -29,14 +29,12 @@ impl AppEntry {
         let exec = get_exec(&self.exec);
         debug!("{exec:?}");
         if self.need_terminal {
-            let mut args = term_launch_args;
-            args.push(exec);
-            let _ = Command::new("sh")
-                .arg("-c")
-                .arg(format!("{term} {}", args.join(" ")))
+            let _ = Command::new(&term)
+                .args(&term_launch_args)
+                .args(["sh", "-c", &exec])
                 .spawn();
         } else {
-            let _ = Command::new("sh").arg("-c").arg(exec).spawn();
+            let _ = Command::new("sh").arg("-c").arg(&exec).spawn();
         }
     }
 }
