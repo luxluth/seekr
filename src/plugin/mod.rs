@@ -108,6 +108,16 @@ impl Plugin {
             _ => false,
         })
     }
+
+    pub fn command_triggers(&self) -> Vec<&str> {
+        self.triggers
+            .iter()
+            .filter_map(|trigger| match trigger {
+                Trigger::Command(cmd) => Some(cmd.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 struct SeekrGlobal {

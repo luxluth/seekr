@@ -34,7 +34,7 @@ The root container holds the shell, which vertically stacks the input area and t
 | |  +-------------------------------------------------+  | |
 | |                                                       | |
 | |  +-------------------------------------------------+  | |
-| |  | resultBox (GtkScrolledWindow)                   |  | |
+| |  | resultBox (GtkScrolledWindow, max 405px, natural height)| | |
 | |  | +---------------------------------------------+ |  | |
 | |  | | GtkBox (vertical)                           | |  | |
 | |  | |                                             | |  | |
@@ -85,7 +85,7 @@ Used for local file search results.
 | | |          |  | | fileName    "document.pdf"      | | | |
 | | |          |  | +---------------------------------+ | | |
 | | |          |  | +---------------------------------+ | | |
-| | |          |  | | fileDetails "2.5MB | 10/10/23"  | | | |
+| | |          |  | | fileDetails "2.5MB | 10/10/23 | git, rust" | | | |
 | | |          |  | +---------------------------------+ | | |
 | | +----------+  +-------------------------------------+ | |
 | +-------------------------------------------------------+ |
@@ -108,6 +108,50 @@ Displayed for calculator expressions.
 | | | .answer                                           | | |
 | | | [ "42" ]                                          | | |
 | | +---------------------------------------------------+ | |
+| +-------------------------------------------------------+ |
++-----------------------------------------------------------+
+```
+
+### Unit Conversion & Substance Result (`rink`)
+
+Displayed for unit conversions (e.g., `1 meter to inches`) and substance lookups (e.g., `1 Au`).
+
+```text
++-----------------------------------------------------------+
+| rinkResult (GtkOverlay)                                   |
+| +-------------------------------------------------------+ |
+| | GtkBox (vertical)                                     | |
+| | +---------------------------------------------------+ | |
+| | | .head                                             | | |
+| | | [ .eval_icon ] [ Label: "Expression Evaluation" ] | | |
+| | +---------------------------------------------------+ | |
+| | | .answer_box                                       | | |
+| | | [ .rink_exact: "5000/127" (or "gold") ]           | | |
+| | | [ .rink_value: "approx. 39.37007 inch" ]          | | |
+| | |   -- OR for substances --                         | | |
+| | | [ .rink_props (GtkGrid):                          | | |
+| | |     .rink_prop_key  | .rink_prop_val              | | |
+| | |     "Atomic number" | "79" ]                      | | |
+| | +---------------------------------------------------+ | |
+| +-------------------------------------------------------+ |
+|                                      [ .rink_dimension ]  |
+|                                      (overlaid bottom-R)  |
++-----------------------------------------------------------+
+```
+
+### Plugin Command Suggestions
+
+Displayed when typing `/` to discover or autocomplete plugin commands. `commandDescription` is only added to the container when a command match exists (or a pill is hovered/focused) with a non-empty description.
+
+```text
++-----------------------------------------------------------+
+| commandsBox                                               |
+| +-------------------------------------------------------+ |
+| | GtkFlowBox                                            | |
+| | [ commandPill (.active): "/def" ] [ commandPill: ... ]| |
+| +-------------------------------------------------------+ |
+| | commandDescription (only present when matched/non-empty)|
+| | "Define words"                                        | |
 | +-------------------------------------------------------+ |
 +-----------------------------------------------------------+
 ```

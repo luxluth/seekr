@@ -33,13 +33,64 @@ rust_i18n::i18n!("locales", fallback = "en");
 #[derive(Default)]
 struct UiState {
     active_macro: Option<String>,
+    matched_plugin_command: Option<String>,
     selected_index: Option<usize>,
     debounce_source: Option<glib::SourceId>,
+    apps_is_strong: bool,
+    files_is_strong: bool,
 }
 
 impl UiState {
     fn in_macro_mode(&self) -> bool {
         self.active_macro.is_some()
+    }
+}
+
+fn plugin_commands(plugins: &[plugin::Plugin]) -> Vec<(String, String)> {
+    let mut cmds = Vec::new();
+    for p in plugins {
+        let desc = p.description.clone().unwrap_or_default();
+        for cmd in p.command_triggers() {
+            cmds.push((cmd.to_string(), desc.clone()));
+        }
+    }
+    cmds.sort_by(|a, b| a.0.cmp(&b.0));
+    cmds
+}
+
+fn find_child_by_name(parent: &gtk::Box, name: &str) -> Option<gtk::Widget> {
+    let mut child = parent.first_child();
+    while let Some(c) = child {
+        if c.widget_name().as_str() == name {
+            return Some(c);
+        }
+        child = c.next_sibling();
+    }
+    None
+}
+
+fn reorder_sections(result_box: &gtk::Box, files_first: bool) {
+    let math = find_child_by_name(result_box, "mathResult");
+    let rink = find_child_by_name(result_box, "rinkResult");
+    let cmds = find_child_by_name(result_box, "commandsBox");
+    let entries = find_child_by_name(result_box, "entriesBox");
+    let files = find_child_by_name(result_box, "filesBox");
+
+    let mut anchor: Option<gtk::Widget> = None;
+    for top in [math, rink, cmds].into_iter().flatten() {
+        result_box.reorder_child_after(&top, anchor.as_ref());
+        anchor = Some(top);
+    }
+
+    let ordered = if files_first {
+        [files, entries]
+    } else {
+        [entries, files]
+    };
+
+    for section in ordered.into_iter().flatten() {
+        result_box.reorder_child_after(&section, anchor.as_ref());
+        anchor = Some(section);
     }
 }
 
@@ -347,8 +398,8 @@ fn activate(
 
     let scroll_container = gtk::ScrolledWindow::builder()
         .hexpand(true)
-        .vexpand(true)
-        .height_request(405)
+        .vexpand(false)
+        .propagate_natural_height(true)
         .max_content_height(405)
         .min_content_height(0)
         .css_name("resultBox")
@@ -450,40 +501,55 @@ fn activate(
         move |_, key, _, _| {
             match key {
                 gtk::gdk::Key::Tab => {
-                    if !ui_state.borrow().in_macro_mode() && !completion_label.text().is_empty() {
-                        let macro_name = completion_label.text().to_string();
-                        let cfg = config.borrow();
-                        if enter_macro_mode(
-                            &macro_name,
-                            &cfg,
-                            &ui_state,
-                            &macro_hint,
-                            &entry,
-                            &completion_label,
-                            &input_container,
-                        ) {
+                    let matched_cmd = ui_state.borrow().matched_plugin_command.clone();
+                    if !ui_state.borrow().in_macro_mode() {
+                        if let Some(cmd) = matched_cmd {
+                            entry.set_text(&format!("{cmd} "));
+                            entry.set_position(-1);
+                            completion_label.set_text("");
                             return glib::Propagation::Stop;
+                        }
+                        if !completion_label.text().is_empty() {
+                            let macro_name = completion_label.text().to_string();
+                            let cfg = config.borrow();
+                            if enter_macro_mode(
+                                &macro_name,
+                                &cfg,
+                                &ui_state,
+                                &macro_hint,
+                                &entry,
+                                &completion_label,
+                                &input_container,
+                            ) {
+                                return glib::Propagation::Stop;
+                            }
                         }
                     }
                 }
                 gtk::gdk::Key::Right => {
                     let at_end = entry.position() as usize >= entry.text().chars().count();
-                    if at_end
-                        && !ui_state.borrow().in_macro_mode()
-                        && !completion_label.text().is_empty()
-                    {
-                        let macro_name = completion_label.text().to_string();
-                        let cfg = config.borrow();
-                        if enter_macro_mode(
-                            &macro_name,
-                            &cfg,
-                            &ui_state,
-                            &macro_hint,
-                            &entry,
-                            &completion_label,
-                            &input_container,
-                        ) {
+                    let matched_cmd = ui_state.borrow().matched_plugin_command.clone();
+                    if at_end && !ui_state.borrow().in_macro_mode() {
+                        if let Some(cmd) = matched_cmd {
+                            entry.set_text(&format!("{cmd} "));
+                            entry.set_position(-1);
+                            completion_label.set_text("");
                             return glib::Propagation::Stop;
+                        }
+                        if !completion_label.text().is_empty() {
+                            let macro_name = completion_label.text().to_string();
+                            let cfg = config.borrow();
+                            if enter_macro_mode(
+                                &macro_name,
+                                &cfg,
+                                &ui_state,
+                                &macro_hint,
+                                &entry,
+                                &completion_label,
+                                &input_container,
+                            ) {
+                                return glib::Propagation::Stop;
+                            }
                         }
                     }
                 }
@@ -525,6 +591,10 @@ fn activate(
         plugins,
         #[strong]
         suggestions,
+        #[strong]
+        result_box,
+        #[strong]
+        scroll_container,
         move |e| {
             let term = e.text().to_string();
             let suggestions_guard = suggestions.borrow();
@@ -595,7 +665,133 @@ fn activate(
                 }
 
                 completion_label.set_text("");
-                if !term.is_empty() {
+                ui_state.borrow_mut().matched_plugin_command = None;
+
+                if let Some(existing_cmds) = find_child_by_name(&result_box, "commandsBox") {
+                    result_box.remove(&existing_cmds);
+                }
+
+                if term.starts_with('/') && !term.contains(' ') {
+                    let cmds: Vec<(String, String)> = plugin_commands(&plugins.borrow())
+                        .into_iter()
+                        .filter(|(cmd, _)| cmd.starts_with(&term))
+                        .collect();
+
+                    if let Some((first_cmd, _)) = cmds.first() {
+                        ui_state.borrow_mut().matched_plugin_command = Some(first_cmd.clone());
+                        completion_label.set_text(first_cmd);
+                    }
+
+                    if !cmds.is_empty() {
+                        scroll_container.set_visible(true);
+                        let commands_box = gtk::Box::builder()
+                            .orientation(gtk::Orientation::Vertical)
+                            .spacing(6)
+                            .name("commandsBox")
+                            .css_name("commandsBox")
+                            .build();
+
+                        let pills_flow = gtk::FlowBox::builder()
+                            .selection_mode(gtk::SelectionMode::None)
+                            .row_spacing(6)
+                            .column_spacing(6)
+                            .homogeneous(false)
+                            .build();
+
+                        let exact_match_desc = cmds
+                            .iter()
+                            .find(|(cmd, _)| cmd == &term)
+                            .map(|(_, d)| d.as_str())
+                            .or_else(|| {
+                                if cmds.len() == 1 && term.len() > 1 {
+                                    Some(cmds[0].1.as_str())
+                                } else {
+                                    None
+                                }
+                            })
+                            .unwrap_or("")
+                            .to_string();
+                        let desc_label = gtk::Label::builder()
+                            .css_name("commandDescription")
+                            .halign(gtk::Align::Start)
+                            .ellipsize(gtk::pango::EllipsizeMode::End)
+                            .label(&exact_match_desc)
+                            .build();
+
+                        let set_desc_in_dom = |parent: &gtk::Box, label: &gtk::Label, text: &str| {
+                            if text.is_empty() {
+                                if label.parent().is_some() {
+                                    parent.remove(label);
+                                }
+                            } else {
+                                label.set_text(text);
+                                if label.parent().is_none() {
+                                    parent.append(label);
+                                }
+                            }
+                        };
+
+                        for (idx, (cmd, desc)) in cmds.into_iter().enumerate() {
+                            let btn = gtk::Button::builder()
+                                .can_focus(true)
+                                .css_name("commandPill")
+                                .label(&cmd)
+                                .build();
+                            if idx == 0 {
+                                btn.add_css_class("active");
+                            }
+
+                            let desc_for_focus = desc_label.clone();
+                            let box_for_focus = commands_box.clone();
+                            let desc_text = desc.clone();
+                            let focus_ctrl = gtk::EventControllerFocus::new();
+                            focus_ctrl.connect_enter(move |_| {
+                                if desc_text.is_empty() {
+                                    if desc_for_focus.parent().is_some() {
+                                        box_for_focus.remove(&desc_for_focus);
+                                    }
+                                } else {
+                                    desc_for_focus.set_text(&desc_text);
+                                    if desc_for_focus.parent().is_none() {
+                                        box_for_focus.append(&desc_for_focus);
+                                    }
+                                }
+                            });
+                            btn.add_controller(focus_ctrl);
+
+                            let desc_for_hover = desc_label.clone();
+                            let box_for_hover = commands_box.clone();
+                            let motion_ctrl = gtk::EventControllerMotion::new();
+                            motion_ctrl.connect_enter(move |_, _, _| {
+                                if desc.is_empty() {
+                                    if desc_for_hover.parent().is_some() {
+                                        box_for_hover.remove(&desc_for_hover);
+                                    }
+                                } else {
+                                    desc_for_hover.set_text(&desc);
+                                    if desc_for_hover.parent().is_none() {
+                                        box_for_hover.append(&desc_for_hover);
+                                    }
+                                }
+                            });
+                            btn.add_controller(motion_ctrl);
+
+                            let entry_clone = e.clone();
+                            let completion_clone = completion_label.clone();
+                            btn.connect_clicked(move |_| {
+                                entry_clone.set_text(&format!("{cmd} "));
+                                entry_clone.grab_focus_without_selecting();
+                                entry_clone.set_position(-1);
+                                completion_clone.set_text("");
+                            });
+                            pills_flow.insert(&btn, -1);
+                        }
+
+                        commands_box.append(&pills_flow);
+                        set_desc_in_dom(&commands_box, &desc_label, &exact_match_desc);
+                        result_box.append(&commands_box);
+                    }
+                } else if !term.is_empty() {
                     for suggest in suggestions_guard.iter() {
                         if suggest.starts_with(&term) {
                             completion_label.set_text(&suggest.replace('@', ""));
@@ -677,11 +873,23 @@ fn activate(
         ui_state,
         move || {
             ui_state.borrow_mut().selected_index = None;
-            while let Some(child) = result_box.first_child() {
-                result_box.remove(&child);
+            {
+                let mut st = ui_state.borrow_mut();
+                st.apps_is_strong = false;
+                st.files_is_strong = false;
+            }
+            let mut child = result_box.first_child();
+            while let Some(c) = child {
+                let next = c.next_sibling();
+                if c.widget_name().as_str() != "commandsBox" {
+                    result_box.remove(&c);
+                }
+                child = next;
             }
             result_box.set_css_classes(&[]);
-            scroll_container.set_visible(false);
+            if result_box.first_child().is_none() {
+                scroll_container.set_visible(false);
+            }
             window.queue_resize();
         }
     );
@@ -692,13 +900,15 @@ fn activate(
         #[strong]
         scroll_container,
         #[strong]
+        ui_state,
+        #[strong]
         window,
         move |res: f64| {
             scroll_container.set_visible(true);
             let math_box = gtk::Box::builder()
+                .name("mathResult")
                 .css_name("mathResult")
                 .hexpand(true)
-                .height_request(395)
                 .orientation(gtk::Orientation::Vertical)
                 .build();
             let head_box = gtk::Box::builder()
@@ -744,6 +954,136 @@ fn activate(
             math_box.append(&answer_box);
 
             result_box.append(&math_box);
+            let files_first = {
+                let st = ui_state.borrow();
+                st.files_is_strong && !st.apps_is_strong
+            };
+            reorder_sections(&result_box, files_first);
+            window.queue_resize();
+        }
+    );
+
+    let show_rink = glib::clone!(
+        #[strong]
+        result_box,
+        #[strong]
+        scroll_container,
+        #[strong]
+        ui_state,
+        #[strong]
+        window,
+        move |unit: search::UnitEval| {
+            scroll_container.set_visible(true);
+
+            let card = gtk::Overlay::builder()
+                .name("rinkResult")
+                .css_name("rinkResult")
+                .hexpand(true)
+                .build();
+
+            let container = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .hexpand(true)
+                .vexpand(true)
+                .build();
+
+            let head_box = gtk::Box::builder()
+                .css_classes(["head"])
+                .hexpand(true)
+                .spacing(5)
+                .halign(gtk::Align::Center)
+                .build();
+            let title = gtk::Label::builder()
+                .hexpand(true)
+                .halign(gtk::Align::Start)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .label(&t!("expr_eval").to_string())
+                .build();
+            let head_icon = gtk::Image::builder()
+                .pixel_size(12)
+                .gicon(&icons::get_icon("plus-symbolic"))
+                .build();
+            head_icon.set_css_classes(&["eval_icon"]);
+            head_box.append(&head_icon);
+            head_box.append(&title);
+            container.append(&head_box);
+
+            let answer_box = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .hexpand(true)
+                .vexpand(true)
+                .spacing(8)
+                .css_classes(["answer_box"])
+                .halign(gtk::Align::Center)
+                .valign(gtk::Align::Center)
+                .build();
+
+            if let Some(exact) = unit.exact {
+                let exact_label = gtk::Label::builder()
+                    .css_classes(["rink_exact"])
+                    .halign(gtk::Align::Center)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .selectable(true)
+                    .label(&exact)
+                    .build();
+                answer_box.append(&exact_label);
+            }
+
+            if !unit.properties.is_empty() {
+                let grid = gtk::Grid::builder()
+                    .css_classes(["rink_props"])
+                    .column_spacing(18)
+                    .row_spacing(6)
+                    .halign(gtk::Align::Center)
+                    .build();
+                for (row_idx, (key, val)) in unit.properties.iter().enumerate() {
+                    let key_label = gtk::Label::builder()
+                        .css_classes(["rink_prop_key"])
+                        .halign(gtk::Align::End)
+                        .valign(gtk::Align::Start)
+                        .label(key)
+                        .build();
+                    let val_label = gtk::Label::builder()
+                        .css_classes(["rink_prop_val"])
+                        .halign(gtk::Align::Start)
+                        .wrap(true)
+                        .selectable(true)
+                        .label(val)
+                        .build();
+                    grid.attach(&key_label, 0, row_idx as i32, 1, 1);
+                    grid.attach(&val_label, 1, row_idx as i32, 1, 1);
+                }
+                answer_box.append(&grid);
+            } else {
+                let value_label = gtk::Label::builder()
+                    .css_classes(["rink_value"])
+                    .halign(gtk::Align::Center)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .selectable(true)
+                    .label(&unit.value)
+                    .build();
+                answer_box.append(&value_label);
+            }
+
+            container.append(&answer_box);
+            card.set_child(Some(&container));
+
+            if let Some(dim) = unit.dimension {
+                let dim_label = gtk::Label::builder()
+                    .css_classes(["rink_dimension"])
+                    .halign(gtk::Align::End)
+                    .valign(gtk::Align::End)
+                    .label(&dim)
+                    .build();
+                card.add_overlay(&dim_label);
+            }
+
+            result_box.append(&card);
+            let files_first = {
+                let st = ui_state.borrow();
+                st.files_is_strong && !st.apps_is_strong
+            };
+            reorder_sections(&result_box, files_first);
             window.queue_resize();
         }
     );
@@ -758,11 +1098,15 @@ fn activate(
         #[strong]
         config,
         #[strong]
+        ui_state,
+        #[strong]
         window,
-        move |entries: Vec<app::AppEntry>| {
+        move |entries: Vec<app::AppEntry>, is_strong: bool| {
+            ui_state.borrow_mut().apps_is_strong = is_strong;
             let entries_box = gtk::Box::builder()
                 .orientation(gtk::Orientation::Vertical)
                 .spacing(2)
+                .name("entriesBox")
                 .build();
             if !entries.is_empty() {
                 scroll_container.set_visible(true);
@@ -784,6 +1128,11 @@ fn activate(
             }
 
             result_box.append(&entries_box);
+            let files_first = {
+                let st = ui_state.borrow();
+                st.files_is_strong && !st.apps_is_strong
+            };
+            reorder_sections(&result_box, files_first);
             window.queue_resize();
         }
     );
@@ -812,7 +1161,8 @@ fn activate(
         ui_state,
         #[strong]
         window,
-        move |files: Vec<indexer::FileData>| {
+        move |files: Vec<indexer::FileData>, is_strong: bool| {
+            ui_state.borrow_mut().files_is_strong = is_strong;
             while let Some(child) = files_box.first_child() {
                 files_box.remove(&child);
             }
@@ -853,6 +1203,11 @@ fn activate(
                 if !has_files_box {
                     result_box.append(&files_box);
                 }
+                let files_first = {
+                    let st = ui_state.borrow();
+                    st.files_is_strong && !st.apps_is_strong
+                };
+                reorder_sections(&result_box, files_first);
             }
             window.queue_resize();
         }
@@ -919,13 +1274,18 @@ fn activate(
         glib::spawn_future_local(glib::clone!(async move {
             while let Ok(ev) = frommanager.recv().await {
                 match ev {
-                    search::ManagerEvent::DisplayEntries(entries) => add_entries(entries),
+                    search::ManagerEvent::DisplayEntries { entries, is_strong } => {
+                        add_entries(entries, is_strong)
+                    }
                     search::ManagerEvent::Mathematic(res) => show_math(res),
+                    search::ManagerEvent::UnitConversion(unit) => show_rink(unit),
                     search::ManagerEvent::Clear => clear_results(),
                     search::ManagerEvent::Close => {
                         window.close();
                     }
-                    search::ManagerEvent::LocalsearchData(file_datas) => add_files(file_datas),
+                    search::ManagerEvent::LocalsearchData { files, is_strong } => {
+                        add_files(files, is_strong)
+                    }
                 }
             }
         }));

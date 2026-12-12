@@ -17,10 +17,25 @@ pub enum SearchEvent {
     RequestClose,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnitEval {
+    pub exact: Option<String>,
+    pub value: String,
+    pub dimension: Option<String>,
+    pub properties: Vec<(String, String)>,
+}
+
 pub enum ManagerEvent {
-    DisplayEntries(Vec<app::AppEntry>),
-    LocalsearchData(Vec<indexer::FileData>),
+    DisplayEntries {
+        entries: Vec<app::AppEntry>,
+        is_strong: bool,
+    },
+    LocalsearchData {
+        files: Vec<indexer::FileData>,
+        is_strong: bool,
+    },
     Mathematic(f64),
+    UnitConversion(UnitEval),
     Clear,
     Close,
 }
@@ -79,6 +94,113 @@ pub struct SearchManager {
     entries: Vec<app::AppEntry>,
     indexer_tx: Sender<IndexerMsg>,
     frecency: HashMap<String, FrecencyEntry>,
+    rink_ctx: Option<rink_core::Context>,
+}
+
+fn looks_like_unit_query(query: &str) -> bool {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let has_digit = trimmed.chars().any(|c| c.is_ascii_digit());
+    let lower = trimmed.to_lowercase();
+    let has_conversion_kw =
+        lower.contains(" to ") || lower.contains(" in ") || lower.contains(" -> ");
+    has_digit || has_conversion_kw
+}
+
+enum EvalOutput {
+    Math(f64),
+    Unit(UnitEval),
+}
+
+fn strip_trailing_paren(s: &str) -> (&str, Option<String>) {
+    let trimmed = s.trim();
+    if let Some(open) = trimmed.rfind(" (") {
+        if trimmed.ends_with(')') {
+            let dim = trimmed[open + 2..trimmed.len() - 1].trim();
+            return (&trimmed[..open], (!dim.is_empty()).then(|| dim.to_string()));
+        }
+    }
+    (trimmed, None)
+}
+
+fn humanize_prop_key(key: &str) -> String {
+    let spaced = key.trim().replace('_', " ");
+    let mut chars = spaced.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
+fn parse_rink_output(raw: &str) -> Option<UnitEval> {
+    let trimmed = raw.trim();
+
+    if let Some((subject, rest)) = trimmed.split_once(':') {
+        let rest = rest.trim();
+        if rest.is_empty() {
+            return None;
+        }
+        if rest.contains("; ") || rest.contains(" = ") {
+            let properties: Vec<(String, String)> = rest
+                .split("; ")
+                .filter_map(|part| {
+                    let clean = strip_trailing_paren(part).0;
+                    clean
+                        .split_once(" = ")
+                        .map(|(k, v)| (humanize_prop_key(k), v.trim().to_string()))
+                })
+                .collect();
+            if !properties.is_empty() {
+                return Some(UnitEval {
+                    exact: Some(subject.trim().to_string()),
+                    value: String::new(),
+                    dimension: None,
+                    properties,
+                });
+            }
+        }
+    }
+
+    let (body, dimension) = strip_trailing_paren(trimmed);
+
+    if let Some((exact, value)) = body.split_once(", ") {
+        Some(UnitEval {
+            exact: Some(exact.trim().to_string()),
+            value: value.trim().to_string(),
+            dimension,
+            properties: Vec::new(),
+        })
+    } else {
+        Some(UnitEval {
+            exact: None,
+            value: body.trim().to_string(),
+            dimension,
+            properties: Vec::new(),
+        })
+    }
+}
+
+fn evaluate_math_or_unit(
+    rink_ctx: Option<&mut rink_core::Context>,
+    query: &str,
+) -> Option<EvalOutput> {
+    if let Ok(res) = exmex::eval_str::<f64>(query) {
+        if res.is_finite() {
+            return Some(EvalOutput::Math(res));
+        }
+    }
+    if looks_like_unit_query(query) {
+        if let Some(ctx) = rink_ctx {
+            if let Ok(out) = rink_core::one_line(ctx, query) {
+                if !out.starts_with("Definition:") && !out.is_empty() {
+                    return parse_rink_output(&out).map(EvalOutput::Unit);
+                }
+            }
+        }
+    }
+    None
 }
 
 impl SearchManager {
@@ -107,6 +229,7 @@ impl SearchManager {
                 entries: app::collect_apps(),
                 indexer_tx,
                 frecency: load_frecency(),
+                rink_ctx: rink_core::simple_context().ok(),
             },
             (insender, outrx),
         )
@@ -118,6 +241,9 @@ impl SearchManager {
                 match ev {
                     SearchEvent::Term(query) => {
                         let _ = self.outsender.send(ManagerEvent::Clear).await;
+                        if query.is_empty() || query.starts_with('/') || query.starts_with('@') {
+                            continue;
+                        }
 
                         let now = now_secs();
                         let mut entry_results: Vec<(app::AppEntry, i64)> = self
@@ -145,21 +271,38 @@ impl SearchManager {
                         let entry_results: Vec<app::AppEntry> =
                             entry_results.into_iter().map(|(elem, _)| elem).collect();
 
-                        if let Ok(res) = exmex::eval_str::<f64>(&query) {
-                            let _ = self.outsender.send(ManagerEvent::Mathematic(res)).await;
+                        let query_lower = query.trim().to_lowercase();
+                        let apps_is_strong = !query_lower.is_empty()
+                            && entry_results
+                                .first()
+                                .is_some_and(|e| e.name.to_lowercase().starts_with(&query_lower));
+
+                        if let Some(eval_out) =
+                            evaluate_math_or_unit(self.rink_ctx.as_mut(), &query)
+                        {
+                            let ev = match eval_out {
+                                EvalOutput::Math(res) => ManagerEvent::Mathematic(res),
+                                EvalOutput::Unit(unit) => ManagerEvent::UnitConversion(unit),
+                            };
+                            let _ = self.outsender.send(ev).await;
 
                             let top_1 = &entry_results[..1.min(entry_results.len())];
                             if !top_1.is_empty() {
                                 let _ = self
                                     .outsender
-                                    .send(ManagerEvent::DisplayEntries(top_1.to_vec()))
+                                    .send(ManagerEvent::DisplayEntries {
+                                        entries: top_1.to_vec(),
+                                        is_strong: apps_is_strong,
+                                    })
                                     .await;
                             }
                         } else {
-                            if !query.starts_with("@") && !query.is_empty() {
+                            if !query.starts_with("@") && !query.starts_with("/") && !query.is_empty()
+                            {
                                 let localsearch_sx = self.outsender.clone();
                                 let indexer_tx = self.indexer_tx.clone();
                                 let query_clone = query.clone();
+                                let query_lower_clone = query_lower.clone();
 
                                 tokio::task::spawn_blocking(move || {
                                     let (tx, rx) = std::sync::mpsc::channel();
@@ -169,8 +312,23 @@ impl SearchManager {
                                     }) {
                                         Ok(_) => {
                                             if let Ok(results) = rx.recv() {
+                                                let files_is_strong = results
+                                                    .first()
+                                                    .and_then(|f| {
+                                                        f.path
+                                                            .as_ref()?
+                                                            .file_name()?
+                                                            .to_str()
+                                                    })
+                                                    .is_some_and(|name| {
+                                                        name.to_lowercase()
+                                                            .starts_with(&query_lower_clone)
+                                                    });
                                                 let _ = localsearch_sx.send_blocking(
-                                                    ManagerEvent::LocalsearchData(results),
+                                                    ManagerEvent::LocalsearchData {
+                                                        files: results,
+                                                        is_strong: files_is_strong,
+                                                    },
                                                 );
                                             }
                                         }
@@ -188,7 +346,10 @@ impl SearchManager {
                             if !top_5.is_empty() {
                                 let _ = self
                                     .outsender
-                                    .send(ManagerEvent::DisplayEntries(top_5.to_vec()))
+                                    .send(ManagerEvent::DisplayEntries {
+                                        entries: top_5.to_vec(),
+                                        is_strong: apps_is_strong,
+                                    })
                                     .await;
                             }
                         }
@@ -238,5 +399,39 @@ mod tests {
 
         assert!(frecency_bonus(Some(&recent_many), now) > frecency_bonus(Some(&recent_one), now));
         assert!(frecency_bonus(Some(&recent_one), now) > frecency_bonus(Some(&old_one), now));
+    }
+
+    #[test]
+    fn test_evaluate_math_and_rink_units() {
+        let mut ctx = rink_core::simple_context().unwrap();
+        match evaluate_math_or_unit(Some(&mut ctx), "2 + 3 * 4") {
+            Some(EvalOutput::Math(v)) => assert_eq!(v, 14.0),
+            _ => panic!("expected math result"),
+        }
+        match evaluate_math_or_unit(Some(&mut ctx), "1 meter to inches") {
+            Some(EvalOutput::Unit(u)) => {
+                assert_eq!(u.exact.as_deref(), Some("5000/127"));
+                assert!(u.value.contains("39.37"));
+                assert_eq!(u.dimension.as_deref(), Some("length"));
+            }
+            _ => panic!("expected unit conversion result"),
+        }
+        match evaluate_math_or_unit(Some(&mut ctx), "1 Au") {
+            Some(EvalOutput::Unit(u)) => {
+                assert_eq!(u.exact.as_deref(), Some("gold"));
+                assert!(u.properties.iter().any(|(k, v)| k == "Atomic number" && v == "79"));
+            }
+            _ => panic!("expected substance result for 1 Au"),
+        }
+        match evaluate_math_or_unit(Some(&mut ctx), "1 Au to e") {
+            Some(EvalOutput::Unit(u)) => {
+                assert_eq!(u.exact.as_deref(), Some("gold"));
+                assert_eq!(u.properties.len(), 1);
+                assert_eq!(u.properties[0].0, "Atomic number");
+            }
+            _ => panic!("expected single-property substance result for 1 Au to e"),
+        }
+        assert!(evaluate_math_or_unit(Some(&mut ctx), "1 Au to m").is_none());
+        assert!(evaluate_math_or_unit(Some(&mut ctx), "firefox").is_none());
     }
 }

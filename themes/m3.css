@@ -1,0 +1,358 @@
+/* ============================================================
+   seekr — Material 3 Expressive
+   Tonal surfaces, pill search bar, shape-morphing rows and icons,
+   springy spatial motion.
+
+   Default palette: Material 3 baseline (dark).
+   Everything below the palette uses the M3 color roles only, so
+   re-theming = editing the palette block. Values can be generated from
+   any seed color, e.g. with matugen or material-theme-builder.
+
+   Usage: copy to ~/.config/seekr/style.css
+   ============================================================ */
+
+/* ---------- palette (M3 color roles) ---------- */
+
+:root {
+  --primary: #D0BCFF;
+  --on-primary: #381E72;
+  --primary-container: #4F378B;
+  --on-primary-container: #EADDFF;
+  --secondary-container: #4A4458;
+  --on-secondary-container: #E8DEF8;
+  --tertiary: #EFB8C8;
+  --on-tertiary: #492532;
+  --on-surface: #E6E0E9;
+  --on-surface-variant: #CAC4D0;
+  --outline-variant: #49454F;
+  --surface-container-low: #1D1B20;
+  --surface-container: #211F26;
+  --surface-container-high: #2B2930;
+  --surface-container-highest: #36343B;
+
+  /* motion: spatial (shape/size) springs, effects (color/opacity) don't */
+  --spring: cubic-bezier(0.42, 1.67, 0.21, 0.9);
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* ---------- animations ---------- */
+
+@keyframes enter {
+  from { opacity: 0; transform: scale(0.94) translateY(4px); }
+  to   { opacity: 1; transform: none; }
+}
+
+@keyframes pop {
+  0%   { opacity: 0; transform: scale(0.6); }
+  60%  { opacity: 1; transform: scale(1.08); }
+  100% { opacity: 1; transform: none; }
+}
+
+/* ---------- base ---------- */
+
+* {
+  font-family: "Roboto", "Inter", sans-serif;
+  color: var(--on-surface);
+}
+
+/* The toplevel stays transparent: a solid window background makes GTK
+   mark the whole surface opaque, which paints the rounded corners black.
+   The visible panel is drawn on `shell`, the window's only child. */
+window {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 0;
+}
+
+shell {
+  background: var(--surface-container-low);
+  border-radius: 28px;
+  padding: 8px;
+}
+
+/* ---------- search bar ---------- */
+
+/* The input area is a GtkOverlay with two stacked layers:
+     1. #completionBox (ghost text for @macros and /commands) — bottom
+     2. inputBox       (the text field)                       — top
+   The pill is drawn on the overlay so it sits behind both; inputBox stays
+   transparent or it hides the hints.
+   No vertical margin/padding on the overlay, inputBox or input: seekr
+   hard-codes their height to 60px, so any vertical spacing pushes the
+   text off-center. */
+shell > overlay {
+  background: var(--surface-container-highest);
+  border-radius: 999px;
+  margin: 0 2px;
+}
+
+inputBox {
+  background: transparent;
+  padding: 0 22px;
+  transition: padding 0.35s var(--spring);
+}
+
+inputBox.macro_mode {
+  padding-left: 10px;
+}
+
+#completionBox {
+  padding: 0 14px;
+}
+
+input,
+completionLabel {
+  caret-color: var(--primary);
+  font-size: 28px;
+}
+
+completionLabel {
+  opacity: 0.4;
+}
+
+input placeholder {
+  color: var(--on-surface-variant);
+}
+
+/* ---------- results ---------- */
+
+resultBox {
+  margin-top: 6px;
+  padding: 2px;
+}
+
+title {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--primary);
+  padding: 12px 16px 6px;
+}
+
+tip {
+  font-size: 13px;
+  color: var(--on-surface-variant);
+  padding: 10px 16px;
+}
+
+entry,
+file {
+  margin: 2px 4px;
+  padding: 8px 10px;
+  background: var(--surface-container);
+  border-radius: 16px;
+  transition: border-radius 0.4s var(--spring),
+              transform 0.4s var(--spring),
+              background 0.2s var(--ease);
+  animation: enter 0.3s var(--ease);
+}
+
+entry:hover,
+file:hover {
+  background: var(--surface-container-high);
+  border-radius: 24px;
+}
+
+/* keyboard selection: tonal fill, row morphs into a pill.
+   36px ≈ half the row height; 999px would skip the morph animation. */
+entry.focused,
+file.focused {
+  background: var(--secondary-container);
+  border-radius: 36px;
+}
+
+entry.focused *,
+file.focused * {
+  color: var(--on-secondary-container);
+}
+
+entry:active,
+file:active {
+  transform: scale(0.98);
+  transition-duration: 0.1s;
+}
+
+/* icons sit on a tonal squircle that becomes a circle when selected */
+entryIcon,
+fileIcon {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 4px;
+  margin-right: 4px;
+  background: var(--surface-container-highest);
+  border-radius: 14px;
+  transition: border-radius 0.45s var(--spring),
+              background 0.2s var(--ease);
+}
+
+entry:hover entryIcon,
+file:hover fileIcon {
+  border-radius: 18px;
+}
+
+entry.focused entryIcon,
+file.focused fileIcon {
+  background: var(--primary);
+  border-radius: 26px;
+}
+
+entryName,
+fileName {
+  font-size: 16px;
+  font-weight: 500;
+}
+
+entryDescription,
+fileDetails {
+  font-size: 13px;
+  opacity: 0.7;
+}
+
+/* ---------- calculator & units ---------- */
+
+mathResult,
+rinkResult {
+  background: var(--primary-container);
+  border-radius: 28px;
+  padding: 10px;
+  margin: 2px 4px 6px;
+  animation: enter 0.35s var(--ease);
+}
+
+mathResult *,
+rinkResult * {
+  color: var(--on-primary-container);
+}
+
+mathResult .head,
+rinkResult .head {
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.5px;
+  opacity: 0.75;
+}
+
+mathResult .answer_box,
+rinkResult .answer_box {
+  padding: 8px 12px;
+}
+
+mathResult .answer_box .answer {
+  font-size: 52px;
+  animation: pop 0.45s var(--ease);
+}
+
+rinkResult .rink_exact {
+  background: var(--tertiary);
+  color: var(--on-tertiary);
+  border-radius: 8px;
+  padding: 4px 14px;
+  font-size: 14px;
+  font-weight: 500;
+  animation: pop 0.45s var(--ease);
+}
+
+rinkResult .rink_value {
+  font-size: 34px;
+}
+
+rinkResult .rink_prop_key {
+  font-size: 13px;
+  font-weight: 500;
+  opacity: 0.7;
+}
+
+rinkResult .rink_prop_val {
+  font-size: 14px;
+}
+
+rinkResult .rink_dimension {
+  font-size: 13px;
+  font-style: italic;
+  opacity: 0.7;
+  padding: 6px 12px;
+}
+
+/* ---------- macro chips (brand colors kept for recognizability) ---------- */
+
+macroHint {
+  margin: 6px 0;
+  padding: 0 14px;
+  border-radius: 14px;
+  font-size: 20px;
+  font-weight: 500;
+  text-transform: capitalize;
+  background-color: #fabb05;
+  color: #222222;
+  animation: pop 0.4s var(--ease);
+}
+
+macroHint.sh     { background-color: #181818; color: #ffffff; }
+macroHint.google { background-color: #1e90ff; color: #ffffff; }
+macroHint.ddg    { background-color: #de5833; color: #ffffff; }
+macroHint.ytb    { background-color: #ff0033; color: #ffffff; }
+macroHint.twitch { background-color: #a970ff; color: #ffffff; }
+
+/* ---------- plugin commands (M3 filter chips) ---------- */
+
+commandsBox {
+  margin: 8px 12px;
+}
+
+commandPill {
+  background: transparent;
+  border: 1px solid var(--outline-variant);
+  border-radius: 8px;
+  padding: 4px 14px;
+  font-size: 14px;
+  font-weight: 500;
+  transition: border-radius 0.4s var(--spring),
+              background 0.2s var(--ease),
+              border-color 0.2s var(--ease);
+}
+
+commandPill:hover {
+  background: alpha(var(--on-surface), 0.08);
+  border-radius: 12px;
+}
+
+/* 18px ≈ half the chip height, so the morph animates */
+commandPill.active {
+  background: var(--secondary-container);
+  border-color: var(--secondary-container);
+  border-radius: 18px;
+}
+
+commandPill.active,
+commandPill.active * {
+  color: var(--on-secondary-container);
+}
+
+commandDescription {
+  font-size: 13px;
+  color: var(--on-surface-variant);
+  padding-left: 4px;
+}
+
+/* ---------- plugin widgets ---------- */
+
+imageGrid .subtitle {
+  font-size: 14px;
+  color: var(--on-surface-variant);
+  padding: 10px 16px;
+}
+
+infoBox .info_title {
+  font-size: 2.4rem;
+  color: var(--primary);
+}
+
+infoBox .info_body,
+consoleBox .console_view {
+  background: var(--surface-container-highest);
+  border-radius: 20px;
+  padding: 1em;
+  font-family: "RobotoMono Nerd Font", "IosevkaTerm NFP", monospace;
+  font-size: 13px;
+  animation: enter 0.3s var(--ease);
+}

@@ -165,3 +165,71 @@ consoleBox .console_view {
   padding: 1em;
   border-radius: 8px;
 }
+
+rinkResult {
+  background-color: #303030;
+  border-radius: 8px;
+  padding: 5px;
+}
+
+rinkResult .head {
+  opacity: 0.5;
+  font-weight: bold;
+}
+
+rinkResult .answer_box {
+  padding: 10px;
+}
+
+rinkResult .rink_exact {
+  background: #242424;
+  border-radius: 999px;
+  padding: 3px 12px;
+  opacity: 0.75;
+  font-size: 1em;
+}
+
+rinkResult .rink_value {
+  font-size: 32px;
+  font-weight: bold;
+}
+
+rinkResult .rink_prop_key {
+  opacity: 0.6;
+  font-weight: bold;
+  font-size: 13px;
+}
+
+rinkResult .rink_prop_val {
+  font-size: 14px;
+}
+
+rinkResult .rink_dimension {
+  opacity: 0.55;
+  font-size: 0.85em;
+  font-style: italic;
+  padding: 6px 10px;
+}
+
+commandsBox {
+  margin: 8px 10px;
+}
+
+commandPill {
+  background: #292929;
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-weight: bold;
+}
+
+commandPill:hover,
+commandPill.active {
+  background: #3a3a3a;
+}
+
+commandDescription {
+  opacity: 0.65;
+  font-style: italic;
+  font-size: 0.9em;
+  padding-left: 4px;
+}

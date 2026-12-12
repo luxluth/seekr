@@ -4,7 +4,7 @@
 
 - [x] extension system
 - [ ] extensions repository
-- [ ] rink ?
+- [x] rink ?
 
 ### extensions
 
