@@ -47,10 +47,11 @@ that allow to make queries like `3 feet to meters` -> `0.9144 meter (length)`
 
 ## File Indexer & Search Performance
 
-- [ ] Implement incremental indexing in `src/indexer.rs` (store `mtime` in Tantivy schema, skip unchanged files on cold scan, and handle `FileRemoved` events)
-- [ ] Support substring/prefix matching for filenames (e.g., edge-ngram tokenizer or prefix/regex query)
-- [ ] Only reload Tantivy `IndexReader` after a successful commit rather than on every search
-- [ ] Debounce search input (`SearchEvent::Term` and `MessageToPlugins::Term`) by ~50-100ms
+- [x] Implement incremental indexing in `src/indexer.rs` (store `mtime` in Tantivy schema, skip unchanged files on cold scan, and handle `FileRemoved` events)
+- [x] Support substring/prefix matching for filenames (e.g., edge-ngram tokenizer or prefix/regex query)
+- [x] Only reload Tantivy `IndexReader` after a successful commit rather than on every search
+- [x] Debounce search input (`SearchEvent::Term` and `MessageToPlugins::Term`) by ~50-100ms
+- [x] Bound icon cache with an LRU (`src/resources.rs`, `src/icons.rs`) and scale file icons to 96x96 instead of 512x512
 
 ## Plugin System
 

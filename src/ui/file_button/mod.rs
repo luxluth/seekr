@@ -115,6 +115,12 @@ pub fn FileButton(
             details_string.push_str(" | ");
             details_string.push_str(&mime);
         }
+
+        let tags = file_data.flags.labels();
+        if !tags.is_empty() {
+            details_string.push_str(" | ");
+            details_string.push_str(&tags.join(", "));
+        }
     } else {
         file_name.set_label(&file_data.uri);
     }

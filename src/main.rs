@@ -397,6 +397,9 @@ fn activate(
     suggestions.sort();
     let suggestions = suggestions;
 
+    let debounce_source: std::rc::Rc<std::cell::RefCell<Option<glib::SourceId>>> =
+        std::rc::Rc::new(std::cell::RefCell::new(None));
+
     entry.connect_changed(glib::clone!(
         #[strong]
         tomanager,
@@ -412,6 +415,8 @@ fn activate(
         completion_label,
         #[strong]
         plugins,
+        #[strong]
+        debounce_source,
         move |e| {
             let term = e.text().to_string();
             if !term.is_empty() {
@@ -445,14 +450,40 @@ fn activate(
                 }
             }
             if !IN_MACRO_MODE.load(Ordering::Relaxed) {
-                let exclusive_match = plugins.iter().any(|p| p.is_explicitly_triggered(&term));
+                if let Some(source_id) = debounce_source.borrow_mut().take() {
+                    source_id.remove();
+                }
 
-                if exclusive_match {
-                    let _ = tomanager.send(search::SearchEvent::Term("".to_string()));
-                    let _ = to_plugins.send(plugin::MessageToPlugins::Term(term.clone()));
+                if term.is_empty() {
+                    let _ = tomanager.send(search::SearchEvent::Term(String::new()));
+                    let _ = to_plugins.send(plugin::MessageToPlugins::Term(String::new()));
                 } else {
-                    let _ = tomanager.send(search::SearchEvent::Term(term.clone()));
-                    let _ = to_plugins.send(plugin::MessageToPlugins::Term(term.clone()));
+                    let tomanager = tomanager.clone();
+                    let to_plugins = to_plugins.clone();
+                    let plugins = plugins.clone();
+                    let debounce_source_ref = debounce_source.clone();
+                    let term_clone = term.clone();
+
+                    let source_id = glib::timeout_add_local_once(
+                        std::time::Duration::from_millis(75),
+                        move || {
+                            *debounce_source_ref.borrow_mut() = None;
+                            let exclusive_match =
+                                plugins.iter().any(|p| p.is_explicitly_triggered(&term_clone));
+
+                            if exclusive_match {
+                                let _ = tomanager.send(search::SearchEvent::Term(String::new()));
+                                let _ = to_plugins
+                                    .send(plugin::MessageToPlugins::Term(term_clone));
+                            } else {
+                                let _ =
+                                    tomanager.send(search::SearchEvent::Term(term_clone.clone()));
+                                let _ = to_plugins
+                                    .send(plugin::MessageToPlugins::Term(term_clone));
+                            }
+                        },
+                    );
+                    *debounce_source.borrow_mut() = Some(source_id);
                 }
 
                 completion_label.set_text("");
