@@ -7,12 +7,14 @@ use std::time::Duration;
 
 use crate::conf::Config;
 use jwalk::WalkDir;
-use notify_debouncer_mini::{DebounceEventResult, new_debouncer, notify::RecursiveMode};
+use notify_debouncer_mini::{
+    DebounceEventResult, DebouncedEventBatch, new_debouncer, notify::RecursiveMode,
+};
 use tantivy::collector::TopDocs;
 use tantivy::query::QueryParser;
 use tantivy::schema::*;
 use tantivy::{Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, Term};
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, warn};
 
 const MEMORY_BUDGET: usize = 50_000_000; // 50MB
 const COMMIT_INTERVAL: Duration = Duration::from_secs(5);
@@ -296,10 +298,13 @@ pub fn spawn_indexer(config: Config) -> Sender<IndexerMsg> {
         let mut debouncer = new_debouncer(
             Duration::from_secs(2),
             move |res: DebounceEventResult| match res {
-                Ok(events) => {
+                Ok(DebouncedEventBatch::Events(events)) => {
                     for event in events {
                         let _ = tx_watcher.send(IndexerMsg::FileChanged(event.path));
                     }
+                }
+                Ok(_) => {
+                    warn!("File watcher missed events; some changes may not be indexed");
                 }
                 Err(e) => error!("Watch error: {:?}", e),
             },
