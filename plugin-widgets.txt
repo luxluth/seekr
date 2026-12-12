@@ -1,0 +1,273 @@
+PLUGIN WIDGET PROPOSALS
+=======================
+
+Current state
+-------------
+Plugins have three widgets today: InfoBox, ImageGrid and Console.
+Only ImageGrid sends MessageToPlugins::Activate back to the plugin, so for
+any other widget `onActivate` is never called. For example, the onActivate in
+plugins/dictionary.lua can never fire, because an info box can't be clicked.
+Most of the ideas below are about making plugins interactive as well as
+making them display more.
+
+
+HIGH-VALUE
+==========
+
+1. Result list (show_list)
+--------------------------
+    seekr:show_list(name, {
+      { title = "ssh prod-1", subtitle = "10.0.0.4", icon = "network-server", payload = "prod-1" },
+      ...
+    })
+
+A plain list of items with an icon, a title and a subtitle. Each row can be
+activated, and the list joins the existing Up/Down + Enter navigation.
+
+Uses:
+  - clipboard history (cliphist)
+  - browser bookmarks
+  - emoji / unicode picker
+  - SSH hosts from ~/.ssh/config
+  - pass entries
+  - window switcher (hyprctl clients)
+  - recent projects
+  - GitHub repos and PRs
+  - todo items
+
+Why first: most launcher plugins boil down to "search a source, pick an item,
+do something". Today a plugin can only fake this with an info box, and
+nothing in it can be clicked.
+
+
+2. Action buttons (show_actions)
+--------------------------------
+    seekr:show_actions(name, {
+      { label = "Copy", payload = "copy:..." },
+      { label = "Open", payload = "open:..." },
+    })
+
+A row of buttons, either alone or attached under another widget. Each button
+calls onActivate(payload).
+
+Uses:
+  - "Copy / Open in Wiktionary" under a dictionary definition
+  - power menu (lock / suspend / reboot / shutdown)
+  - media controls (playerctl previous / play / next)
+  - a yes/no confirmation before a destructive shell command
+
+This fixes the unreachable onActivate without changing InfoBox.
+
+
+3. Progress / gauge (show_progress)
+-----------------------------------
+A stub already exists: `// mod progress;` in src/ui/plugin_widgets/mod.rs.
+
+    local id = seekr:show_progress(name, { label = "Battery", value = 0.72, text = "72% · 3h left" })
+    seekr:update_progress(id, 0.80)
+
+Uses:
+  - battery
+  - disk usage (df)
+  - RAM / CPU
+  - volume or brightness level
+  - a download running in the background (yt-dlp)
+  - a pomodoro or countdown timer
+
+Note: this needs widget handles that can be updated in place. A static bar
+isn't worth much, so the API should return an ID. The same mechanism would
+also help Console and any widget fed by a slow source.
+
+
+4. Text / code preview (show_text)
+----------------------------------
+A monospace, scrollable, selectable block with an optional language hint for
+highlighting and a built-in copy button.
+
+Uses:
+  - tldr or cheat.sh pages
+  - man page excerpts
+  - a preview of the selected file
+  - generated passwords or UUIDs
+  - jq output
+  - base64 encode/decode
+  - hash results
+
+How it differs from InfoBox: an info box shows a short prose answer with
+Pango markup. Here the text is raw and has to stay exact and easy to copy.
+It also removes the need for plugins to escape markup by hand, as the
+dictionary plugin does now.
+
+
+5. Key-value table (show_table)
+-------------------------------
+    seekr:show_table(name, {
+      headers = { "Key", "Value" },
+      rows = { { "Kernel", "7.3.8" }, { "Uptime", "3d" } },
+    })
+
+Uses:
+  - system info (fastfetch-style)
+  - weather details
+  - pacman -Si package info
+  - DNS / whois / IP lookup
+  - currency rates
+  - git status for a project
+  - timezone conversions (/time tokyo)
+
+Rows can carry a payload, so clicking one copies its value.
+
+
+NICE-TO-HAVE
+============
+
+6. Media / hero card (show_card)
+--------------------------------
+One image plus a title, a subtitle and optional actions, laid out like a
+now-playing card.
+
+Uses:
+  - now playing (cover art from `playerctl metadata mpris:artUrl`)
+  - a weather card with its icon
+  - a QR code (qrencode -o /tmp/x.png "$text")
+  - a link preview (og:image)
+
+ImageGrid with a single image is the wrong shape for this.
+
+
+7. Color swatch (show_color)
+----------------------------
+A color swatch with hex, RGB and HSL shown next to it; click a value to copy
+it.
+
+Uses:
+  - /color #ff8800 conversions
+  - a pywal or theme palette
+  - a picker built on hyprpicker
+  - contrast checks between two colors
+
+It's small, but designers on Linux launchers ask for it a lot.
+
+
+8. Sparkline / mini chart (show_chart)
+--------------------------------------
+A small line or bar chart drawn from a list of numbers.
+
+Uses:
+  - hourly weather forecast
+  - CPU or network history
+  - crypto or stock prices
+  - git commit activity
+
+Least important on this list. It only becomes useful once widgets can be
+updated in place (see #3).
+
+
+9. Input controls (slider / toggle)
+-----------------------------------
+    seekr:show_slider(name, { label = "Volume", min = 0, max = 100, value = 40, payload = "vol" })
+    -- plugin receives onChange(payload, value)
+
+Uses:
+  - volume and brightness sliders
+  - Wi-Fi / Bluetooth / DND toggles
+  - picking an audio output
+
+This is the largest change to the architecture. It needs a new onChange
+callback and a new MessageToPlugins variant, and there are focus questions
+because the search entry has to keep keyboard focus.
+
+
+NON-WIDGET HELPERS THAT MAKE ALL OF THE ABOVE BETTER
+====================================================
+
+- seekr:copy(text) + seekr:toast(msg)
+    Almost every use case above ends with "copy this". Right now that means
+    shelling out to wl-copy and getting no feedback.
+
+- Widget IDs and seekr:update(id, ...)
+    Needed for progress bars, live data and async plugins.
+
+- A shared payload/activation convention
+    Every interactive widget should send its payload through
+    MessageToPlugins::Activate the same way, so plugins write one
+    onActivate handler.
+
+
+BACKGROUND TASKS
+================
+
+Seekr already keeps running when you hide it: main.rs holds the application
+(app.hold()), the window uses hide_on_close(true), and there's a --silent
+start mode. So the process stays alive while hidden. What stops background
+work is how the plugin runtime is built.
+
+Why it can't work today
+-----------------------
+1. Every Lua callback gets cancelled. A per-line hook (check_validity in
+   src/plugin/mod.rs) aborts a callback as soon as a newer search starts. A
+   long-running Lua loop would be killed on the user's next keystroke.
+2. Each plugin has one worker thread. A loop sitting in Lua would block that
+   plugin's own onInput and onEnter.
+3. seekr:exec is fire-and-forget. It spawns `sh -c` and drops the child, so
+   the plugin never gets the output or the exit code.
+
+So the fix isn't letting Lua code run forever. Seekr itself (Rust, on the
+tokio runtime it already creates) should own the task and send events back
+to the plugin.
+
+Proposed shape
+--------------
+    local id = seekr:spawn_task(name, { cmd = "yt-dlp ...", label = "Downloading video" })
+    seekr:cancel_task(id)
+    seekr:every(name, 600, "refresh")   -- timer, calls onTimer("refresh")
+    seekr:notify("Download finished")   -- desktop notification, useful when hidden
+
+    function Plugin.onTaskOutput(id, line) end
+    function Plugin.onTaskExit(id, code) end
+    function Plugin.onTimer(tag) end
+
+- Task events go into the plugin's worker as a new PluginWorkerMsg. They run
+  with seq = 0, which check_validity already treats as never cancelled, so
+  typing doesn't kill them.
+- UI updates from tasks target a widget ID (the update-in-place idea from #3),
+  not the current search. A progress bar keeps updating while seekr is
+  hidden and shows the latest state when you reopen it.
+
+Use cases
+---------
+- Long jobs: yt-dlp, rsync, cargo build or a package update, with progress
+  in a widget and a notification when it finishes.
+- Timers: pomodoro, `/remind 10m tea`, a countdown.
+- Prefetching, so results open instantly: weather, unread mail, GitHub
+  notifications, calendar. The data is already there when seekr appears,
+  with no wait on the keystroke.
+- Watchers: clipboard history (wl-paste --watch), and the image plugin
+  keeping its index current instead of rebuilding it on startup.
+
+Risks to design for
+-------------------
+- Orphan processes. Start each task in its own process group, and kill a
+  plugin's tasks on hot-reload, on `seekr --stop`, and when the plugin is
+  removed.
+- Invisible misbehaviour. A plugin could keep burning CPU while you can't
+  see it. Add a /tasks view, built on the result list widget, that shows
+  running tasks, which plugin owns each one, and a cancel action. Also set a
+  minimum timer interval, for example 5 seconds.
+- Reload semantics. Decide whether tasks survive a plugin hot-reload. The
+  simplest rule is that they don't: the plugin's onStartup restarts what it
+  needs.
+- Security. This adds no new capability, since plugins can already exec
+  anything. But anything they start now keeps running, which is another
+  reason the /tasks view should exist.
+
+
+SUGGESTED ORDER
+===============
+List -> Actions -> Text preview -> Progress (with update-in-place) -> Table
+-> Background tasks
+
+The first two cover most real plugin ideas and make onActivate actually work.
+The rest build on the same payload and ID mechanics. Background tasks come
+after widget IDs and the result list, because both are needed to show
+background state well.
