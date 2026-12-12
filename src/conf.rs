@@ -18,6 +18,31 @@ pub const LUA_STUB: &str = include_str!("../plugins/seekr.lua");
 #[derive(Clone, Debug)]
 pub struct MacroDef(pub MacroName, pub String);
 
+impl MacroDef {
+    /// Builds the `sh -c` command for this macro. `{ENTRY}` and `{CONFIG_DIR}` are
+    /// passed through environment variables so the user's input is never
+    /// interpreted by the shell.
+    pub fn command(&self, entry_text: &str, config_dir: &std::path::Path) -> std::process::Command {
+        let command = &self.1;
+        let mut cmd = std::process::Command::new("sh");
+        cmd.arg("-c");
+        if command.trim() == "{ENTRY}" {
+            cmd.arg(entry_text);
+        } else {
+            let shell_cmd = command
+                .replace("\"{ENTRY}\"", "\"$SEEKR_ENTRY\"")
+                .replace("'{ENTRY}'", "\"$SEEKR_ENTRY\"")
+                .replace("{ENTRY}", "\"$SEEKR_ENTRY\"")
+                .replace("\"{CONFIG_DIR}\"", "\"$SEEKR_CONFIG_DIR\"")
+                .replace("'{CONFIG_DIR}'", "\"$SEEKR_CONFIG_DIR\"")
+                .replace("{CONFIG_DIR}", "\"$SEEKR_CONFIG_DIR\"");
+            cmd.arg(shell_cmd).env("SEEKR_ENTRY", entry_text);
+        }
+        cmd.env("SEEKR_CONFIG_DIR", config_dir.to_string_lossy().as_ref());
+        cmd
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct MacroName {
     pub invoke_name: String,
@@ -345,6 +370,65 @@ mod tests {
         let plain = MacroName::parse("google");
         assert_eq!(plain.invoke_name, "google");
         assert_eq!(plain.display_name, "google");
+    }
+
+    fn macro_def(command: &str) -> MacroDef {
+        MacroDef(MacroName::parse("m"), command.to_string())
+    }
+
+    fn args_and_env(cmd: &std::process::Command) -> (Vec<String>, Vec<(String, String)>) {
+        let args = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let mut envs: Vec<(String, String)> = cmd
+            .get_envs()
+            .filter_map(|(k, v)| {
+                Some((
+                    k.to_string_lossy().into_owned(),
+                    v?.to_string_lossy().into_owned(),
+                ))
+            })
+            .collect();
+        envs.sort();
+        (args, envs)
+    }
+
+    #[test]
+    fn test_macro_command_escapes_entry_through_env() {
+        let cmd = macro_def("xdg-open https://ddg.gg/?q={ENTRY}")
+            .command("a'; rm -rf ~ #", std::path::Path::new("/cfg"));
+        let (args, envs) = args_and_env(&cmd);
+        assert_eq!(
+            args,
+            vec!["-c", "xdg-open https://ddg.gg/?q=\"$SEEKR_ENTRY\""]
+        );
+        assert_eq!(
+            envs,
+            vec![
+                ("SEEKR_CONFIG_DIR".into(), "/cfg".into()),
+                ("SEEKR_ENTRY".into(), "a'; rm -rf ~ #".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_macro_command_normalizes_quoted_placeholders() {
+        let cmd = macro_def("run '{ENTRY}' \"{CONFIG_DIR}\" {CONFIG_DIR}")
+            .command("x", std::path::Path::new("/cfg"));
+        let (args, _) = args_and_env(&cmd);
+        assert_eq!(
+            args[1],
+            "run \"$SEEKR_ENTRY\" \"$SEEKR_CONFIG_DIR\" \"$SEEKR_CONFIG_DIR\""
+        );
+    }
+
+    #[test]
+    fn test_macro_command_bare_entry_runs_entry() {
+        let cmd = macro_def(" {ENTRY} ").command("ls -la", std::path::Path::new("/cfg"));
+        let (args, envs) = args_and_env(&cmd);
+        assert_eq!(args, vec!["-c", "ls -la"]);
+        assert_eq!(envs, vec![("SEEKR_CONFIG_DIR".into(), "/cfg".into())]);
     }
 
     #[test]
