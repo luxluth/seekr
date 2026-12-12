@@ -4,11 +4,15 @@ use gtk::prelude::*;
 use gtk::{Application, ApplicationWindow};
 #[cfg(feature = "gtk-layer-shell")]
 use gtk4_layer_shell::{Edge, Layer, LayerShell};
+use notify_debouncer_mini::{
+    DebounceEventResult, DebouncedEventBatch, new_debouncer, notify::RecursiveMode,
+};
 use rust_i18n::t;
 use search::SearchManager;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::mpsc::Sender;
+use std::time::Duration;
 use tokio::runtime::Runtime;
 use tracing::info;
 use ui::entry_button::EntryButton;
@@ -26,7 +30,18 @@ mod ui;
 
 rust_i18n::i18n!("locales", fallback = "en");
 
-static IN_MACRO_MODE: AtomicBool = AtomicBool::new(false);
+#[derive(Default)]
+struct UiState {
+    active_macro: Option<String>,
+    selected_index: Option<usize>,
+    debounce_source: Option<glib::SourceId>,
+}
+
+impl UiState {
+    fn in_macro_mode(&self) -> bool {
+        self.active_macro.is_some()
+    }
+}
 
 fn collect_result_buttons(result_box: &gtk::Box) -> Vec<gtk::Button> {
     let mut buttons = Vec::new();
@@ -80,6 +95,7 @@ fn apply_selection(
 fn enter_macro_mode(
     macro_name: &str,
     config: &conf::Config,
+    ui_state: &Rc<RefCell<UiState>>,
     macro_hint: &gtk::Label,
     entry: &gtk::Text,
     completion_label: &gtk::Label,
@@ -88,9 +104,9 @@ fn enter_macro_mode(
     let Some(r#macro) = config.macros.get(macro_name) else {
         return false;
     };
+    ui_state.borrow_mut().active_macro = Some(macro_name.to_string());
     macro_hint.set_text(&r#macro.0.display_name);
     macro_hint.set_visible(true);
-    IN_MACRO_MODE.store(true, Ordering::Relaxed);
     entry.set_text("");
     completion_label.set_text("");
     macro_hint.set_css_classes(&[macro_name]);
@@ -98,16 +114,101 @@ fn enter_macro_mode(
     true
 }
 
+fn exit_macro_mode(
+    ui_state: &Rc<RefCell<UiState>>,
+    macro_hint: &gtk::Label,
+    input_container: &gtk::Box,
+) {
+    ui_state.borrow_mut().active_macro = None;
+    macro_hint.set_visible(false);
+    macro_hint.set_text("");
+    macro_hint.set_css_classes(&[]);
+    input_container.set_css_classes(&[]);
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ReloadEvent {
+    Css,
+    Config,
+}
+
+fn macro_suggestions(config: &conf::Config) -> Vec<String> {
+    let mut suggestions: Vec<String> = config.macros.keys().map(|m| format!("@{m}")).collect();
+    suggestions.sort();
+    suggestions
+}
+
+fn spawn_config_watcher(
+    config_dir: std::path::PathBuf,
+    to_plugins: Sender<plugin::MessageToPlugins>,
+    tx_reload: async_channel::Sender<ReloadEvent>,
+) {
+    std::thread::spawn(move || {
+        let mut debouncer = match new_debouncer(
+            Duration::from_millis(500),
+            move |res: DebounceEventResult| {
+                if let Ok(DebouncedEventBatch::Events(events)) = res {
+                    let mut css_changed = false;
+                    let mut conf_changed = false;
+                    let mut plugins_changed = false;
+
+                    for ev in events {
+                        let path = &ev.path;
+                        if path.extension().is_some_and(|e| e == "lua") {
+                            plugins_changed = true;
+                        } else if path.file_name().is_some_and(|f| f == "style.css") {
+                            css_changed = true;
+                        } else if path.file_name().is_some_and(|f| f == "default.conf") {
+                            conf_changed = true;
+                        }
+                    }
+
+                    if plugins_changed {
+                        let _ = to_plugins.send(plugin::MessageToPlugins::Reload);
+                    }
+                    if conf_changed {
+                        let _ = tx_reload.send_blocking(ReloadEvent::Config);
+                    } else if css_changed {
+                        let _ = tx_reload.send_blocking(ReloadEvent::Css);
+                    }
+                }
+            },
+        ) {
+            Ok(d) => d,
+            Err(e) => {
+                tracing::warn!("Failed to start config hot-reload watcher: {:?}", e);
+                return;
+            }
+        };
+
+        if let Err(e) = debouncer.watcher().watch(&config_dir, RecursiveMode::Recursive) {
+            tracing::warn!("Failed to watch config dir {:?}: {:?}", config_dir, e);
+            return;
+        }
+
+        // Keep debouncer alive for the lifetime of the app
+        loop {
+            std::thread::park();
+        }
+    });
+}
+
 fn activate(
     config: conf::Config,
+    config_file_path: std::path::PathBuf,
     app: &Application,
     silent: bool,
     to_plugins: Sender<plugin::MessageToPlugins>,
     rx_ui: async_channel::Receiver<plugin::PluginUiEvent>,
     plugins: Vec<plugin::Plugin>,
+    css_provider: Rc<RefCell<Option<gtk::CssProvider>>>,
 ) {
     let settings = gtk::Settings::default().expect("Failed to create GTK settings.");
     settings.set_gtk_icon_theme_name(Some(&config.general.theme));
+
+    let suggestions = Rc::new(RefCell::new(macro_suggestions(&config)));
+    let config = Rc::new(RefCell::new(config));
+    let plugins = Rc::new(RefCell::new(plugins));
 
     let window = ApplicationWindow::builder()
         .application(app)
@@ -133,8 +234,9 @@ fn activate(
 
     #[cfg(feature = "gtk-layer-shell")]
     {
-        if config.is_wayland
-            && config.gtk_layer_shell_conf.active
+        let cfg = config.borrow();
+        if cfg.is_wayland
+            && cfg.gtk_layer_shell_conf.active
             && gtk4_layer_shell::is_supported()
         {
             window.add_css_class("is_layer");
@@ -145,18 +247,18 @@ fn activate(
             window.set_layer(Layer::Top);
 
             let anchors = [
-                (Edge::Top, config.gtk_layer_shell_conf.top >= 0),
-                (Edge::Left, config.gtk_layer_shell_conf.left >= 0),
+                (Edge::Top, cfg.gtk_layer_shell_conf.top >= 0),
+                (Edge::Left, cfg.gtk_layer_shell_conf.left >= 0),
                 (Edge::Bottom, false),
                 (Edge::Right, false),
             ];
 
-            if config.gtk_layer_shell_conf.top >= 0 {
-                window.set_margin(Edge::Top, config.gtk_layer_shell_conf.top);
+            if cfg.gtk_layer_shell_conf.top >= 0 {
+                window.set_margin(Edge::Top, cfg.gtk_layer_shell_conf.top);
             }
 
-            if config.gtk_layer_shell_conf.left >= 0 {
-                window.set_margin(Edge::Left, config.gtk_layer_shell_conf.left);
+            if cfg.gtk_layer_shell_conf.left >= 0 {
+                window.set_margin(Edge::Left, cfg.gtk_layer_shell_conf.left);
             }
 
             for (anchor, state) in anchors {
@@ -171,14 +273,14 @@ fn activate(
 
     window.set_default_size(600, 0);
 
-    let (manager, (tomanager, frommanager)) = SearchManager::new(config.clone());
+    let (manager, (tomanager, frommanager)) = SearchManager::new(config.borrow().clone());
     manager.manage();
 
     let entry = gtk::Text::builder()
         .hexpand(true)
         .css_name("input")
         .activates_default(true)
-        .placeholder_text(&config.general.search_placeholder)
+        .placeholder_text(&config.borrow().general.search_placeholder)
         .build();
 
     let represent_action = gtk::gio::SimpleAction::new("represent", None);
@@ -257,12 +359,13 @@ fn activate(
         .orientation(gtk::Orientation::Vertical)
         .build();
 
-    let selected_index: std::rc::Rc<std::cell::Cell<Option<usize>>> =
-        std::rc::Rc::new(std::cell::Cell::new(None));
+    let ui_state = Rc::new(RefCell::new(UiState::default()));
 
     entry.connect_activate(glib::clone!(
         #[strong]
         macro_hint,
+        #[strong]
+        input_container,
         #[strong]
         config,
         #[strong]
@@ -274,43 +377,54 @@ fn activate(
         #[strong]
         result_box,
         #[strong]
-        selected_index,
+        ui_state,
         move |e| {
             let entry_text = e.text().to_string();
-            if IN_MACRO_MODE.load(Ordering::Relaxed) {
-                // TODO: find a better way to store current macro tag other than
-                // the css class name
-                if let Some(def) = config.macros.get(macro_hint.css_classes()[0].as_str()) {
+            let active_macro = ui_state.borrow().active_macro.clone();
+            if let Some(macro_key) = active_macro {
+                let cfg = config.borrow();
+                if let Some(def) = cfg.macros.get(&macro_key) {
                     let MacroDef(_, command) = def;
-                    let shell_cmd = command
-                        .replace("\"{ENTRY}\"", "\"$SEEKR_ENTRY\"")
-                        .replace("'{ENTRY}'", "\"$SEEKR_ENTRY\"")
-                        .replace("{ENTRY}", "\"$SEEKR_ENTRY\"")
-                        .replace("\"{CONFIG_DIR}\"", "\"$SEEKR_CONFIG_DIR\"")
-                        .replace("'{CONFIG_DIR}'", "\"$SEEKR_CONFIG_DIR\"")
-                        .replace("{CONFIG_DIR}", "\"$SEEKR_CONFIG_DIR\"");
-                    let _ = std::process::Command::new("sh")
-                        .arg("-c")
-                        .arg(shell_cmd)
-                        .env("SEEKR_ENTRY", &entry_text)
+                    let mut cmd = std::process::Command::new("sh");
+                    cmd.arg("-c");
+                    if command.trim() == "{ENTRY}" {
+                        cmd.arg(&entry_text);
+                    } else {
+                        let shell_cmd = command
+                            .replace("\"{ENTRY}\"", "\"$SEEKR_ENTRY\"")
+                            .replace("'{ENTRY}'", "\"$SEEKR_ENTRY\"")
+                            .replace("{ENTRY}", "\"$SEEKR_ENTRY\"")
+                            .replace("\"{CONFIG_DIR}\"", "\"$SEEKR_CONFIG_DIR\"")
+                            .replace("'{CONFIG_DIR}'", "\"$SEEKR_CONFIG_DIR\"")
+                            .replace("{CONFIG_DIR}", "\"$SEEKR_CONFIG_DIR\"");
+                        cmd.arg(shell_cmd).env("SEEKR_ENTRY", &entry_text);
+                    }
+                    let _ = cmd
                         .env(
                             "SEEKR_CONFIG_DIR",
-                            config.config_dir.to_string_lossy().as_ref(),
+                            cfg.config_dir.to_string_lossy().as_ref(),
                         )
                         .spawn();
 
                     e.set_text("");
-                    macro_hint.set_visible(false);
-                    IN_MACRO_MODE.store(false, Ordering::Relaxed);
+                    exit_macro_mode(&ui_state, &macro_hint, &input_container);
 
                     let _ = tomanager.send(search::SearchEvent::RequestClose);
                 }
-            } else if plugins.iter().any(|p| p.is_explicitly_triggered(&entry_text)) {
+            } else if plugins
+                .borrow()
+                .iter()
+                .any(|p| p.is_explicitly_triggered(&entry_text))
+            {
                 let _ = to_plugins.send(plugin::MessageToPlugins::Enter(entry_text));
             } else {
                 let buttons = collect_result_buttons(&result_box);
                 if !buttons.is_empty() {
-                    let idx = selected_index.get().unwrap_or(0).min(buttons.len() - 1);
+                    let idx = ui_state
+                        .borrow()
+                        .selected_index
+                        .unwrap_or(0)
+                        .min(buttons.len() - 1);
                     buttons[idx].emit_clicked();
                 } else {
                     let _ = to_plugins.send(plugin::MessageToPlugins::Enter(entry_text));
@@ -324,6 +438,8 @@ fn activate(
         #[strong]
         config,
         #[strong]
+        ui_state,
+        #[strong]
         macro_hint,
         #[strong]
         entry,
@@ -334,13 +450,13 @@ fn activate(
         move |_, key, _, _| {
             match key {
                 gtk::gdk::Key::Tab => {
-                    if !IN_MACRO_MODE.load(Ordering::Relaxed)
-                        && !completion_label.text().is_empty()
-                    {
+                    if !ui_state.borrow().in_macro_mode() && !completion_label.text().is_empty() {
                         let macro_name = completion_label.text().to_string();
+                        let cfg = config.borrow();
                         if enter_macro_mode(
                             &macro_name,
-                            &config,
+                            &cfg,
+                            &ui_state,
                             &macro_hint,
                             &entry,
                             &completion_label,
@@ -353,13 +469,15 @@ fn activate(
                 gtk::gdk::Key::Right => {
                     let at_end = entry.position() as usize >= entry.text().chars().count();
                     if at_end
-                        && !IN_MACRO_MODE.load(Ordering::Relaxed)
+                        && !ui_state.borrow().in_macro_mode()
                         && !completion_label.text().is_empty()
                     {
                         let macro_name = completion_label.text().to_string();
+                        let cfg = config.borrow();
                         if enter_macro_mode(
                             &macro_name,
-                            &config,
+                            &cfg,
+                            &ui_state,
                             &macro_hint,
                             &entry,
                             &completion_label,
@@ -378,31 +496,21 @@ fn activate(
 
     entry.connect_backspace(glib::clone!(
         #[strong]
+        ui_state,
+        #[strong]
         macro_hint,
         #[strong]
         input_container,
-        move |e| if e.text().is_empty() && IN_MACRO_MODE.load(Ordering::Relaxed) {
-            macro_hint.set_visible(false);
-            macro_hint.set_text("");
-            input_container.set_css_classes(&[]);
-            IN_MACRO_MODE.store(false, Ordering::Relaxed);
+        move |e| if e.text().is_empty() && ui_state.borrow().in_macro_mode() {
+            exit_macro_mode(&ui_state, &macro_hint, &input_container);
         }
     ));
-
-    let mut suggestions = config
-        .macros
-        .keys()
-        .map(|m| format!("@{}", m.clone()))
-        .collect::<Vec<String>>();
-    suggestions.sort();
-    let suggestions = suggestions;
-
-    let debounce_source: std::rc::Rc<std::cell::RefCell<Option<glib::SourceId>>> =
-        std::rc::Rc::new(std::cell::RefCell::new(None));
 
     entry.connect_changed(glib::clone!(
         #[strong]
         tomanager,
+        #[strong]
+        ui_state,
         #[strong]
         macro_hint,
         #[strong]
@@ -416,41 +524,39 @@ fn activate(
         #[strong]
         plugins,
         #[strong]
-        debounce_source,
+        suggestions,
         move |e| {
             let term = e.text().to_string();
+            let suggestions_guard = suggestions.borrow();
             if !term.is_empty() {
                 e.set_css_classes(&["has_input"]);
-                if !IN_MACRO_MODE.load(Ordering::Relaxed) {
+                if !ui_state.borrow().in_macro_mode() {
                     if let Some((t, _)) = term.split_once(' ') {
-                        if let Ok(match_idx) = suggestions.binary_search(&t.to_string()) {
-                            let macro_name = suggestions[match_idx].clone().replace('@', "");
+                        if let Ok(match_idx) = suggestions_guard.binary_search(&t.to_string()) {
+                            let macro_name = suggestions_guard[match_idx].clone().replace('@', "");
+                            let cfg = config.borrow();
                             enter_macro_mode(
                                 &macro_name,
-                                &config,
+                                &cfg,
+                                &ui_state,
                                 &macro_hint,
                                 e,
                                 &completion_label,
                                 &input_container,
                             );
                         } else {
-                            macro_hint.set_visible(false);
-                            IN_MACRO_MODE.store(false, Ordering::Relaxed);
+                            exit_macro_mode(&ui_state, &macro_hint, &input_container);
                         }
                     } else {
-                        macro_hint.set_visible(false);
-                        IN_MACRO_MODE.store(false, Ordering::Relaxed);
+                        exit_macro_mode(&ui_state, &macro_hint, &input_container);
                     }
                 }
-            } else {
-                if !IN_MACRO_MODE.load(Ordering::Relaxed) {
-                    macro_hint.set_visible(false);
-                    e.set_css_classes(&[]);
-                    IN_MACRO_MODE.store(false, Ordering::Relaxed);
-                }
+            } else if !ui_state.borrow().in_macro_mode() {
+                exit_macro_mode(&ui_state, &macro_hint, &input_container);
+                e.set_css_classes(&[]);
             }
-            if !IN_MACRO_MODE.load(Ordering::Relaxed) {
-                if let Some(source_id) = debounce_source.borrow_mut().take() {
+            if !ui_state.borrow().in_macro_mode() {
+                if let Some(source_id) = ui_state.borrow_mut().debounce_source.take() {
                     source_id.remove();
                 }
 
@@ -461,15 +567,17 @@ fn activate(
                     let tomanager = tomanager.clone();
                     let to_plugins = to_plugins.clone();
                     let plugins = plugins.clone();
-                    let debounce_source_ref = debounce_source.clone();
+                    let ui_state_ref = ui_state.clone();
                     let term_clone = term.clone();
 
                     let source_id = glib::timeout_add_local_once(
                         std::time::Duration::from_millis(75),
                         move || {
-                            *debounce_source_ref.borrow_mut() = None;
-                            let exclusive_match =
-                                plugins.iter().any(|p| p.is_explicitly_triggered(&term_clone));
+                            ui_state_ref.borrow_mut().debounce_source = None;
+                            let exclusive_match = plugins
+                                .borrow()
+                                .iter()
+                                .any(|p| p.is_explicitly_triggered(&term_clone));
 
                             if exclusive_match {
                                 let _ = tomanager.send(search::SearchEvent::Term(String::new()));
@@ -483,12 +591,12 @@ fn activate(
                             }
                         },
                     );
-                    *debounce_source.borrow_mut() = Some(source_id);
+                    ui_state.borrow_mut().debounce_source = Some(source_id);
                 }
 
                 completion_label.set_text("");
                 if !term.is_empty() {
-                    for suggest in &suggestions {
+                    for suggest in suggestions_guard.iter() {
                         if suggest.starts_with(&term) {
                             completion_label.set_text(&suggest.replace('@', ""));
                             break;
@@ -523,18 +631,18 @@ fn activate(
         #[strong]
         scroll_container,
         #[strong]
-        selected_index,
+        ui_state,
         #[strong]
         entry,
         move |_, key, _, _| match key {
             gtk::gdk::Key::Down => {
                 let buttons = collect_result_buttons(&result_box);
                 if !buttons.is_empty() {
-                    let next = match selected_index.get() {
+                    let next = match ui_state.borrow().selected_index {
                         Some(i) => (i + 1).min(buttons.len() - 1),
                         None => 0,
                     };
-                    selected_index.set(Some(next));
+                    ui_state.borrow_mut().selected_index = Some(next);
                     apply_selection(&buttons, Some(next), &scroll_container, &entry);
                 }
                 glib::Propagation::Stop
@@ -542,11 +650,11 @@ fn activate(
             gtk::gdk::Key::Up => {
                 let buttons = collect_result_buttons(&result_box);
                 if !buttons.is_empty() {
-                    let prev = match selected_index.get() {
+                    let prev = match ui_state.borrow().selected_index {
                         Some(0) | None => None,
                         Some(i) => Some(i - 1),
                     };
-                    selected_index.set(prev);
+                    ui_state.borrow_mut().selected_index = prev;
                     apply_selection(&buttons, prev, &scroll_container, &entry);
                 }
                 glib::Propagation::Stop
@@ -566,9 +674,9 @@ fn activate(
         #[strong]
         window,
         #[strong]
-        selected_index,
+        ui_state,
         move || {
-            selected_index.set(None);
+            ui_state.borrow_mut().selected_index = None;
             while let Some(child) = result_box.first_child() {
                 result_box.remove(&child);
             }
@@ -669,8 +777,9 @@ fn activate(
                 entries_box.append(&title);
             }
 
+            let cfg = config.borrow();
             for entry in entries {
-                let button = EntryButton(&config, entry, &tomanager);
+                let button = EntryButton(&cfg, entry, &tomanager);
                 entries_box.append(&button);
             }
 
@@ -698,6 +807,10 @@ fn activate(
         #[strong]
         entry,
         #[strong]
+        config,
+        #[strong]
+        ui_state,
+        #[strong]
         window,
         move |files: Vec<indexer::FileData>| {
             while let Some(child) = files_box.first_child() {
@@ -714,7 +827,7 @@ fn activate(
                 children = ch.next_sibling();
             }
 
-            if !IN_MACRO_MODE.load(Ordering::Relaxed)
+            if !ui_state.borrow().in_macro_mode()
                 && !entry.text().is_empty()
                 && !entry.text().to_string().starts_with("@")
             {
@@ -731,8 +844,9 @@ fn activate(
                     files_box.append(&title);
                 }
 
+                let cfg = config.borrow();
                 for files in files {
-                    let button = FileButton(&config, files, &tomanager);
+                    let button = FileButton(&cfg, files, &tomanager);
                     files_box.append(&button);
                 }
 
@@ -744,13 +858,58 @@ fn activate(
         }
     );
 
+    let (tx_reload, rx_reload) = async_channel::unbounded();
+    spawn_config_watcher(
+        config.borrow().config_dir.clone(),
+        to_plugins.clone(),
+        tx_reload,
+    );
+
     ui::handler::setup(
         rx_ui,
         to_plugins.clone(),
+        plugins,
         result_box,
         scroll_container.clone(),
         window.clone(),
     );
+
+    glib::spawn_future_local(glib::clone!(
+        #[strong]
+        config,
+        #[strong]
+        suggestions,
+        #[strong]
+        css_provider,
+        #[strong]
+        entry,
+        #[strong]
+        settings,
+        async move {
+            while let Ok(ev) = rx_reload.recv().await {
+                match ev {
+                    ReloadEvent::Css => {
+                        let css_path = config.borrow().config_dir.join("style.css");
+                        if let Ok(css) = std::fs::read_to_string(&css_path) {
+                            let prev = css_provider.borrow_mut().take();
+                            *css_provider.borrow_mut() = Some(load_css(css, prev));
+                            info!("Reloaded style.css");
+                        }
+                    }
+                    ReloadEvent::Config => {
+                        let new_conf = conf::Config::parse(config_file_path.clone());
+                        settings.set_gtk_icon_theme_name(Some(&new_conf.general.theme));
+                        entry.set_placeholder_text(Some(&new_conf.general.search_placeholder));
+                        *suggestions.borrow_mut() = macro_suggestions(&new_conf);
+                        let prev = css_provider.borrow_mut().take();
+                        *css_provider.borrow_mut() = Some(load_css(new_conf.css.clone(), prev));
+                        *config.borrow_mut() = new_conf;
+                        info!("Reloaded default.conf");
+                    }
+                }
+            }
+        }
+    ));
 
     if !silent {
         window.present();
@@ -773,7 +932,7 @@ fn activate(
     }
 }
 
-fn load_css(css: String, previous_provider: Option<gtk::CssProvider>) {
+fn load_css(css: String, previous_provider: Option<gtk::CssProvider>) -> gtk::CssProvider {
     let provider = gtk::CssProvider::new();
     provider.load_from_string(&css);
 
@@ -789,6 +948,8 @@ fn load_css(css: String, previous_provider: Option<gtk::CssProvider>) {
         &provider,
         gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
+
+    provider
 }
 
 fn main() {
@@ -871,16 +1032,18 @@ fn main() {
             pl.start();
         });
 
-        let config = conf::Config::parse(config_file_path);
-        load_css(config.css.clone(), None);
+        let config = conf::Config::parse(config_file_path.clone());
+        let css_provider = Rc::new(RefCell::new(Some(load_css(config.css.clone(), None))));
 
         activate(
             config,
+            config_file_path,
             app,
             is_silent,
             to_plugins,
             rx_ui,
             plugins,
+            css_provider,
         );
 
         glib::ExitCode::SUCCESS

@@ -213,3 +213,30 @@ impl SearchManager {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_frecency_bonus_increases_with_count_and_recency() {
+        let now = 1_700_000_000;
+        assert_eq!(frecency_bonus(None, now), 0);
+
+        let recent_many = FrecencyEntry {
+            count: 10,
+            last_used: now,
+        };
+        let recent_one = FrecencyEntry {
+            count: 1,
+            last_used: now,
+        };
+        let old_one = FrecencyEntry {
+            count: 1,
+            last_used: now - 30 * 86_400,
+        };
+
+        assert!(frecency_bonus(Some(&recent_many), now) > frecency_bonus(Some(&recent_one), now));
+        assert!(frecency_bonus(Some(&recent_one), now) > frecency_bonus(Some(&old_one), now));
+    }
+}

@@ -1,5 +1,5 @@
 <div align="center">
-    
+
 # seekr
 
 _System search util for linux_
@@ -49,7 +49,24 @@ $ seekr --stop
 ## Configuration
 
 On the first run of the app, configurations files will be generated into
-`$XDG_CONFIG_HOME/seekr` or `$HOME/.config/seekr`
+`$XDG_CONFIG_HOME/seekr` or `$HOME/.config/seekr`.
+
+Changes to `default.conf`, `style.css`, and `plugins/*.lua` are hot-reloaded automatically.
+
+### Macros
+
+Macros are defined under `[macros]` in `default.conf` as `<name> = <command>` or `<name>|<display_name> = <command>`, and invoked with `@<name> ` (or `Tab` / `Right` to autocomplete):
+
+```ini
+[macros]
+google          = xdg-open "https://www.google.com/search?q={ENTRY}"
+ddg|DuckDuckGo  = xdg-open https://duckduckgo.com/?q={ENTRY}
+sh|$            = {ENTRY}
+```
+
+- `{ENTRY}` is replaced with your input (safely quoted when used inside a command template so spaces and special characters don't break arguments).
+- Setting the command to `{ENTRY}` alone (like `sh|$ = {ENTRY}`) runs the input directly as a shell command via `sh -c`.
+- `{CONFIG_DIR}` expands to your `seekr` configuration directory.
 
 ## Plugins
 

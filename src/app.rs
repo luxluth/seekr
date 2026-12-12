@@ -66,3 +66,15 @@ pub fn collect_apps() -> Vec<AppEntry> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_get_exec_strips_desktop_field_codes() {
+        assert_eq!(get_exec("firefox %u"), "firefox");
+        assert_eq!(get_exec("/usr/bin/code --reuse-window %F"), "/usr/bin/code --reuse-window");
+        assert_eq!(get_exec("htop"), "htop");
+    }
+}

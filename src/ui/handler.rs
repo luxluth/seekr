@@ -1,13 +1,16 @@
-use crate::plugin::{MessageToPlugins, PluginUiEvent};
+use crate::plugin::{MessageToPlugins, Plugin, PluginUiEvent};
 use crate::ui::plugin_widgets;
 use gtk::glib;
 use gtk::prelude::*;
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 pub fn setup(
     rx_ui: async_channel::Receiver<PluginUiEvent>,
     to_plugins: Sender<MessageToPlugins>,
+    plugins: Rc<RefCell<Vec<Plugin>>>,
     result_box: gtk::Box,
     scroll_container: gtk::ScrolledWindow,
     window: gtk::ApplicationWindow,
@@ -160,6 +163,9 @@ pub fn setup(
                                 plugins_box.remove(&c);
                             }
                         }
+                    }
+                    PluginUiEvent::PluginsReloaded(new_plugins) => {
+                        *plugins.borrow_mut() = new_plugins;
                     }
                     PluginUiEvent::Close => {
                         window.close();

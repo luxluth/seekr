@@ -607,4 +607,33 @@ mod tests {
         assert!(!results.is_empty(), "expected 'mtk' to match 'mtk'");
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn test_should_index_filters_hidden_and_excluded() {
+        let mut config = Config::default();
+        config.file_indexer.exclude_directories = vec!["custom_skip".to_string()];
+
+        assert!(!should_index(Path::new("/home/user/.git/config"), &config));
+        assert!(!should_index(Path::new("/home/user/proj/node_modules/pkg"), &config));
+        assert!(!should_index(Path::new("/home/user/proj/target/debug"), &config));
+        assert!(!should_index(Path::new("/home/user/custom_skip/file.txt"), &config));
+        assert!(should_index(Path::new("/home/user/Code/seekr/src/main.rs"), &config));
+    }
+
+    #[test]
+    fn test_file_flags_detect_and_labels() {
+        let dir = std::env::temp_dir().join("seekr_test_flags_project");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join(".git")).unwrap();
+        fs::write(dir.join("Cargo.toml"), "[package]").unwrap();
+
+        let flags = FileFlags::detect(&dir);
+        assert!(flags.contains(FileFlags::DIRECTORY));
+        assert!(flags.contains(FileFlags::GIT_REPO));
+        assert!(flags.contains(FileFlags::RUST_PROJECT));
+        assert!(!flags.contains(FileFlags::JAVASCRIPT_PROJECT));
+        assert_eq!(flags.labels(), vec!["git", "rust"]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

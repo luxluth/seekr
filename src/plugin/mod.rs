@@ -1,32 +1,22 @@
-use std::{collections::HashMap, io::Read};
-
-// mod bindings;
-
 use mlua::HookTriggers;
 use mlua::prelude::*;
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
-use tracing::{debug, error, warn};
+use tracing::{debug, error, info, warn};
 
 thread_local! {
-    static CURRENT_SEQ: std::cell::RefCell<u64> = std::cell::RefCell::new(0);
-    static CURRENT_PLUGIN_NAME: std::cell::RefCell<String> = std::cell::RefCell::new(String::new());
+    static CURRENT_SEQ: std::cell::RefCell<u64> = const { std::cell::RefCell::new(0) };
 }
 
-fn check_validity(latest_seq: &Arc<Mutex<HashMap<String, u64>>>) -> LuaResult<LuaVmState> {
+fn check_validity(latest_seq: &AtomicU64) -> LuaResult<LuaVmState> {
     let seq = CURRENT_SEQ.with(|s| *s.borrow());
-    let name = CURRENT_PLUGIN_NAME.with(|s| s.borrow().clone());
-
-    if name.is_empty() {
-        return Ok(LuaVmState::Continue);
-    }
-
-    if let Ok(guard) = latest_seq.lock() {
-        if let Some(latest) = guard.get(&name) {
-            if seq < *latest {
-                return Err(LuaError::runtime("interrupted"));
-            }
-        }
+    let latest = latest_seq.load(Ordering::Relaxed);
+    if seq > 0 && seq < latest {
+        return Err(LuaError::runtime("interrupted"));
     }
     Ok(LuaVmState::Continue)
 }
@@ -40,98 +30,61 @@ pub enum Trigger {
 
 #[derive(Debug, Clone)]
 pub struct Plugin {
-    __api_version: i64,
-    name: String,
-    description: Option<String>,
-    title: Option<String>,
-
-    triggers: Vec<Trigger>,
-
-    on_input: Option<LuaFunction>,
-    on_enter: Option<LuaFunction>,
-    on_activate: Option<LuaFunction>,
-    on_startup: Option<LuaFunction>,
-    on_exit: Option<LuaFunction>,
-
-    table: LuaTable,
+    pub __api_version: i64,
+    pub name: String,
+    pub description: Option<String>,
+    pub title: Option<String>,
+    pub triggers: Vec<Trigger>,
+    pub has_input: bool,
+    pub has_enter: bool,
 }
 
 impl Plugin {
-    pub fn from_table(table: LuaTable) -> Result<Self, LuaError> {
+    fn from_table(table: &LuaTable) -> Result<Self, LuaError> {
         if table.raw_get::<LuaString>("name").is_ok()
             && table.raw_get::<LuaInteger>("api_version").is_ok()
         {
+            let name = table.raw_get::<LuaString>("name")?.to_string_lossy();
             let mut plug = Plugin {
                 __api_version: table.raw_get::<LuaInteger>("api_version")?,
-                name: table.raw_get::<LuaString>("name")?.to_string_lossy(),
-
+                name,
                 description: None,
                 title: None,
-
                 triggers: vec![],
-
-                on_input: None,
-                on_enter: None,
-                on_activate: None,
-                on_startup: None,
-                on_exit: None,
-
-                table,
+                has_input: table.raw_get::<LuaFunction>("onInput").is_ok(),
+                has_enter: table.raw_get::<LuaFunction>("onEnter").is_ok(),
             };
 
-            if let Ok(desc) = plug.table.raw_get::<LuaString>("description") {
+            if let Ok(desc) = table.raw_get::<LuaString>("description") {
                 plug.description = Some(desc.to_string_lossy());
             }
 
-            if let Ok(title) = plug.table.raw_get::<LuaString>("title") {
+            if let Ok(title) = table.raw_get::<LuaString>("title") {
                 plug.title = Some(title.to_string_lossy());
             }
 
-            if let Ok(triggers) = plug.table.raw_get::<LuaTable>("triggers") {
+            if let Ok(triggers) = table.raw_get::<LuaTable>("triggers") {
                 for pair in triggers.pairs::<LuaValue, LuaValue>() {
                     let (_, value) = pair?;
                     if let LuaValue::String(s) = value {
                         let s = s.to_string_lossy();
                         if s == "any" {
                             plug.triggers.push(Trigger::Any);
-                        } else if s.starts_with("command=") {
-                            let cmd = s.replace("command=", "");
-                            plug.triggers.push(Trigger::Command(cmd));
-                        } else if s.starts_with("contains=") {
-                            let cnt = s.replace("contains=", "");
-                            plug.triggers.push(Trigger::Contains(cnt));
+                        } else if let Some(cmd) = s.strip_prefix("command=") {
+                            plug.triggers.push(Trigger::Command(cmd.to_string()));
+                        } else if let Some(cnt) = s.strip_prefix("contains=") {
+                            plug.triggers.push(Trigger::Contains(cnt.to_string()));
                         }
                     }
                 }
             }
 
-            // Default trigger if none specified
             if plug.triggers.is_empty() {
                 plug.triggers
                     .push(Trigger::Command(format!("/{}", plug.name)));
             }
 
-            if let Ok(on_input) = plug.table.raw_get::<LuaFunction>("onInput") {
-                plug.on_input = Some(on_input);
-            }
-
-            if let Ok(on_enter) = plug.table.raw_get::<LuaFunction>("onEnter") {
-                plug.on_enter = Some(on_enter);
-            }
-
-            if let Ok(on_activate) = plug.table.raw_get::<LuaFunction>("onActivate") {
-                plug.on_activate = Some(on_activate);
-            }
-
-            if let Ok(on_exit) = plug.table.raw_get::<LuaFunction>("onExit") {
-                plug.on_exit = Some(on_exit);
-            }
-
-            if let Ok(on_startup) = plug.table.raw_get::<LuaFunction>("onStartup") {
-                plug.on_startup = Some(on_startup);
-            }
-
-            return Ok(plug);
+            Ok(plug)
         } else {
             Err(LuaError::external("This is not a valid seekr plugin"))
         }
@@ -141,40 +94,26 @@ impl Plugin {
         for trigger in &self.triggers {
             match trigger {
                 Trigger::Any => return true,
-                Trigger::Command(cmd) => {
-                    if term.starts_with(cmd) {
-                        return true;
-                    }
-                }
-                Trigger::Contains(cnt) => {
-                    if term.contains(cnt) {
-                        return true;
-                    }
-                }
+                Trigger::Command(cmd) if term.starts_with(cmd) => return true,
+                Trigger::Contains(cnt) if term.contains(cnt) => return true,
+                _ => {}
             }
         }
         false
     }
 
     pub fn is_explicitly_triggered(&self, term: &str) -> bool {
-        for trigger in &self.triggers {
-            match trigger {
-                Trigger::Command(cmd) => {
-                    if term.starts_with(cmd) {
-                        return true;
-                    }
-                }
-                _ => continue,
-            }
-        }
-        false
+        self.triggers.iter().any(|trigger| match trigger {
+            Trigger::Command(cmd) => term.starts_with(cmd),
+            _ => false,
+        })
     }
 }
 
 struct SeekrGlobal {
     config_dir: String,
     tx_ui: async_channel::Sender<PluginUiEvent>,
-    latest_seq: Arc<Mutex<HashMap<String, u64>>>,
+    latest_seq: Arc<AtomicU64>,
 }
 
 impl LuaUserData for SeekrGlobal {
@@ -183,11 +122,8 @@ impl LuaUserData for SeekrGlobal {
     }
 
     fn add_methods<M: LuaUserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method("env", |_lua, _this, key: String| match std::env::var(key) {
-            Ok(value) => {
-                return Ok(value);
-            }
-            Err(_) => Ok(String::new()),
+        methods.add_method("env", |_lua, _this, key: String| {
+            Ok(std::env::var(key).unwrap_or_default())
         });
 
         methods.add_method("log", |_lua, _this, data: (String, String)| {
@@ -196,7 +132,7 @@ impl LuaUserData for SeekrGlobal {
         });
 
         methods.add_method("clear_results", |_lua, this, plugin_name: String| {
-            let _ = check_validity(&this.latest_seq)?;
+            check_validity(&this.latest_seq)?;
             let seq = CURRENT_SEQ.with(|s| *s.borrow());
             let _ = this
                 .tx_ui
@@ -207,7 +143,7 @@ impl LuaUserData for SeekrGlobal {
         methods.add_method(
             "show_image_grid",
             |_lua, this, data: (String, Vec<String>, Option<String>)| {
-                let _ = check_validity(&this.latest_seq)?;
+                check_validity(&this.latest_seq)?;
                 let seq = CURRENT_SEQ.with(|s| *s.borrow());
                 let _ = this.tx_ui.send_blocking(PluginUiEvent::ShowImageGrid {
                     plugin_name: data.0,
@@ -222,7 +158,7 @@ impl LuaUserData for SeekrGlobal {
         methods.add_method(
             "show_info_box",
             |_lua, this, data: (String, String, String)| {
-                let _ = check_validity(&this.latest_seq)?;
+                check_validity(&this.latest_seq)?;
                 let seq = CURRENT_SEQ.with(|s| *s.borrow());
                 let _ = this.tx_ui.send_blocking(PluginUiEvent::ShowInfoBox {
                     plugin_name: data.0,
@@ -235,7 +171,7 @@ impl LuaUserData for SeekrGlobal {
         );
 
         methods.add_method("show_console", |_lua, this, data: (String, String)| {
-            let _ = check_validity(&this.latest_seq)?;
+            check_validity(&this.latest_seq)?;
             let seq = CURRENT_SEQ.with(|s| *s.borrow());
             let _ = this.tx_ui.send_blocking(PluginUiEvent::ShowConsole {
                 plugin_name: data.0,
@@ -246,15 +182,12 @@ impl LuaUserData for SeekrGlobal {
         });
 
         methods.add_method("glob", |_lua, this, pattern: String| {
-            let _ = check_validity(&this.latest_seq)?;
-            let result = glob::glob(&pattern);
-            if result.is_ok() {
-                let mut paths = vec![];
-                for path in result.unwrap().into_iter() {
-                    if let Ok(path) = path {
-                        paths.push(format!("{}", path.display()));
-                    }
-                }
+            check_validity(&this.latest_seq)?;
+            if let Ok(result) = glob::glob(&pattern) {
+                let paths: Vec<String> = result
+                    .flatten()
+                    .map(|p| format!("{}", p.display()))
+                    .collect();
                 Ok(paths)
             } else {
                 Ok(vec![])
@@ -262,13 +195,13 @@ impl LuaUserData for SeekrGlobal {
         });
 
         methods.add_method("exec", |_lua, this, cmd: String| {
-            let _ = check_validity(&this.latest_seq)?;
+            check_validity(&this.latest_seq)?;
             let _ = std::process::Command::new("sh").arg("-c").arg(cmd).spawn();
             Ok(())
         });
 
         methods.add_method("read", |_lua, this, cmd: String| {
-            let _ = check_validity(&this.latest_seq)?;
+            check_validity(&this.latest_seq)?;
             if let Ok(output) = std::process::Command::new("sh").arg("-c").arg(cmd).output() {
                 if let Ok(stdout) = String::from_utf8(output.stdout) {
                     return Ok(stdout);
@@ -278,7 +211,7 @@ impl LuaUserData for SeekrGlobal {
         });
 
         methods.add_method("json_to_lua", |lua, this, json_str: String| {
-            let _ = check_validity(&this.latest_seq)?;
+            check_validity(&this.latest_seq)?;
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(&json_str) {
                 return Ok(json_to_lua_value(lua, &value).unwrap_or(LuaValue::Nil));
             }
@@ -292,10 +225,7 @@ impl LuaUserData for SeekrGlobal {
     }
 }
 
-fn json_to_lua_value<'lua>(
-    lua: &'lua Lua,
-    value: &serde_json::Value,
-) -> Result<LuaValue, LuaError> {
+fn json_to_lua_value(lua: &Lua, value: &serde_json::Value) -> Result<LuaValue, LuaError> {
     match value {
         serde_json::Value::Null => Ok(LuaValue::Nil),
         serde_json::Value::Bool(b) => Ok(LuaValue::Boolean(*b)),
@@ -326,16 +256,154 @@ fn json_to_lua_value<'lua>(
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct PluginLoader {
-    ctxt: Lua,
-    plugins: HashMap<String, Plugin>,
+enum PluginWorkerMsg {
+    Input { term: String, seq: u64 },
+    Enter { term: String, seq: u64 },
+    Activate { payload: String },
+    Shutdown,
+}
+
+struct PluginHandle {
+    info: Plugin,
+    tx: Sender<PluginWorkerMsg>,
+    latest_seq: Arc<AtomicU64>,
+}
+
+fn spawn_plugin_worker(
+    filepath: PathBuf,
     config_dir: String,
-    rx: std::sync::Arc<std::sync::Mutex<Receiver<MessageToPlugins>>>,
-    pub sx: Sender<MessageToPlugins>,
-    pub tx_ui: async_channel::Sender<PluginUiEvent>,
-    latest_seq: Arc<Mutex<HashMap<String, u64>>>,
-    current_seq: u64,
+    tx_ui: async_channel::Sender<PluginUiEvent>,
+) -> Result<PluginHandle, String> {
+    let mut f = std::fs::File::open(&filepath).map_err(|e| format!("{e}"))?;
+    let mut file_content = String::new();
+    f.read_to_string(&mut file_content)
+        .map_err(|e| format!("{e}"))?;
+
+    let (init_tx, init_rx) = mpsc::channel::<Result<Plugin, String>>();
+    let (worker_tx, worker_rx) = mpsc::channel::<PluginWorkerMsg>();
+    let latest_seq = Arc::new(AtomicU64::new(0));
+    let worker_seq = latest_seq.clone();
+
+    std::thread::spawn(move || {
+        let lua = Lua::new();
+        let hook_seq = worker_seq.clone();
+        let _ = lua.set_hook(HookTriggers::EVERY_LINE, move |_lua, _debug| {
+            check_validity(&hook_seq)
+        });
+
+        let _ = lua.globals().set(
+            "seekr",
+            SeekrGlobal {
+                config_dir,
+                tx_ui: tx_ui.clone(),
+                latest_seq: worker_seq.clone(),
+            },
+        );
+
+        let table = match lua.load(&file_content).eval::<LuaTable>() {
+            Ok(t) => t,
+            Err(e) => {
+                let _ = init_tx.send(Err(format!("{e:?}")));
+                return;
+            }
+        };
+
+        let info = match Plugin::from_table(&table) {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = init_tx.send(Err(format!("{e:?}")));
+                return;
+            }
+        };
+
+        let on_input = table.raw_get::<LuaFunction>("onInput").ok();
+        let on_enter = table.raw_get::<LuaFunction>("onEnter").ok();
+        let on_activate = table.raw_get::<LuaFunction>("onActivate").ok();
+        let on_startup = table.raw_get::<LuaFunction>("onStartup").ok();
+        let on_exit = table.raw_get::<LuaFunction>("onExit").ok();
+
+        let plugin_name = info.name.clone();
+        let _ = init_tx.send(Ok(info));
+
+        if let Some(startup) = on_startup {
+            let _ = startup.call::<()>(());
+        }
+
+        while let Ok(mut msg) = worker_rx.recv() {
+            // Coalesce queued Input messages so fast typing skips stale queries.
+            if matches!(msg, PluginWorkerMsg::Input { .. }) {
+                while let Ok(next) = worker_rx.try_recv() {
+                    match next {
+                        PluginWorkerMsg::Input { .. } => msg = next,
+                        other => {
+                            msg = other;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            match msg {
+                PluginWorkerMsg::Input { term, seq } => {
+                    if seq < worker_seq.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    if let Some(ref func) = on_input {
+                        CURRENT_SEQ.with(|s| *s.borrow_mut() = seq);
+                        let _ = tx_ui.send_blocking(PluginUiEvent::Processing {
+                            plugin_name: plugin_name.clone(),
+                            state: true,
+                            seq,
+                        });
+                        let _ = func.call::<()>(term);
+                        let _ = tx_ui.send_blocking(PluginUiEvent::Processing {
+                            plugin_name: plugin_name.clone(),
+                            state: false,
+                            seq,
+                        });
+                    }
+                }
+                PluginWorkerMsg::Enter { term, seq } => {
+                    if let Some(ref func) = on_enter {
+                        CURRENT_SEQ.with(|s| *s.borrow_mut() = seq);
+                        let _ = tx_ui.send_blocking(PluginUiEvent::Processing {
+                            plugin_name: plugin_name.clone(),
+                            state: true,
+                            seq,
+                        });
+                        let _ = func.call::<()>(term);
+                        let _ = tx_ui.send_blocking(PluginUiEvent::Processing {
+                            plugin_name: plugin_name.clone(),
+                            state: false,
+                            seq,
+                        });
+                    }
+                }
+                PluginWorkerMsg::Activate { payload } => {
+                    if let Some(ref func) = on_activate {
+                        CURRENT_SEQ.with(|s| *s.borrow_mut() = 0);
+                        let _ = func.call::<()>(payload);
+                    }
+                }
+                PluginWorkerMsg::Shutdown => {
+                    if let Some(exit) = on_exit {
+                        let _ = exit.call::<()>(());
+                    }
+                    break;
+                }
+            }
+        }
+    });
+
+    match init_rx.recv() {
+        Ok(Ok(info)) => Ok(PluginHandle {
+            info,
+            tx: worker_tx,
+            latest_seq,
+        }),
+        Ok(Err(e)) => Err(e),
+        Err(e) => Err(format!("Plugin worker init failed: {e}")),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -346,6 +414,7 @@ pub enum MessageToPlugins {
         plugin_name: String,
         payload: String,
     },
+    Reload,
 }
 
 #[derive(Debug, Clone)]
@@ -377,55 +446,40 @@ pub enum PluginUiEvent {
         plugin_name: String,
         seq: u64,
     },
+    PluginsReloaded(Vec<Plugin>),
     Close,
+}
+
+pub struct PluginLoader {
+    plugins: HashMap<String, PluginHandle>,
+    config_dir: String,
+    rx: Receiver<MessageToPlugins>,
+    pub sx: Sender<MessageToPlugins>,
+    pub tx_ui: async_channel::Sender<PluginUiEvent>,
+    current_seq: u64,
 }
 
 impl PluginLoader {
     pub fn new(config_dir: &std::path::Path, tx_ui: async_channel::Sender<PluginUiEvent>) -> Self {
-        let ctxt = Lua::new();
-        let config_dir = config_dir.to_str().unwrap().to_string();
-        let latest_seq = Arc::new(Mutex::new(HashMap::new()));
-        let hook_seq = latest_seq.clone();
-
-        let _ = ctxt.set_hook(HookTriggers::EVERY_LINE, move |_lua, _debug| {
-            check_validity(&hook_seq)
-        });
-
-        let _ = ctxt.globals().set(
-            "seekr",
-            SeekrGlobal {
-                config_dir: config_dir.clone(),
-                tx_ui: tx_ui.clone(),
-                latest_seq: latest_seq.clone(),
-            },
-        );
-
+        let config_dir = config_dir.to_string_lossy().to_string();
         let (sx, rx) = mpsc::channel::<MessageToPlugins>();
 
         PluginLoader {
-            ctxt,
             plugins: HashMap::new(),
             config_dir,
-            rx: std::sync::Arc::new(std::sync::Mutex::new(rx)),
+            rx,
             sx,
             tx_ui,
-            latest_seq,
             current_seq: 0,
         }
     }
 
     pub fn get_plugins(&self) -> Vec<Plugin> {
-        self.plugins.values().cloned().collect()
+        self.plugins.values().map(|h| h.info.clone()).collect()
     }
 
     pub fn start(mut self) {
-        for (_, plugin) in self.plugins.iter() {
-            if plugin.on_startup.is_some() {
-                let _ = plugin.on_startup.clone().unwrap().clone().call::<()>(());
-            }
-        }
-
-        while let Ok(msg) = self.rx.lock().unwrap().recv() {
+        while let Ok(msg) = self.rx.recv() {
             match msg {
                 MessageToPlugins::Term(term) => {
                     self.current_seq += 1;
@@ -433,37 +487,13 @@ impl PluginLoader {
                         .tx_ui
                         .send_blocking(PluginUiEvent::NewSearch(self.current_seq));
 
-                    for (_, plugin) in self.plugins.iter() {
-                        if plugin.matches(&term) {
-                            self.latest_seq
-                                .lock()
-                                .unwrap()
-                                .insert(plugin.name.clone(), self.current_seq);
-                            if let Some(on_input) = &plugin.on_input {
-                                let on_input = on_input.clone();
-                                let term = term.clone();
-                                let seq = self.current_seq;
-                                let tx_ui = self.tx_ui.clone();
-                                let plugin_name = plugin.name.clone();
-
-                                std::thread::spawn(move || {
-                                    CURRENT_SEQ.with(|s| *s.borrow_mut() = seq);
-                                    CURRENT_PLUGIN_NAME
-                                        .with(|s| *s.borrow_mut() = plugin_name.clone());
-
-                                    let _ = tx_ui.send_blocking(PluginUiEvent::Processing {
-                                        plugin_name: plugin_name.clone(),
-                                        state: true,
-                                        seq,
-                                    });
-                                    let _ = on_input.call::<()>(term);
-                                    let _ = tx_ui.send_blocking(PluginUiEvent::Processing {
-                                        plugin_name,
-                                        state: false,
-                                        seq,
-                                    });
-                                });
-                            }
+                    for handle in self.plugins.values() {
+                        if handle.info.has_input && handle.info.matches(&term) {
+                            handle.latest_seq.store(self.current_seq, Ordering::Relaxed);
+                            let _ = handle.tx.send(PluginWorkerMsg::Input {
+                                term: term.clone(),
+                                seq: self.current_seq,
+                            });
                         }
                     }
                 }
@@ -473,37 +503,13 @@ impl PluginLoader {
                         .tx_ui
                         .send_blocking(PluginUiEvent::NewSearch(self.current_seq));
 
-                    for (_, plugin) in self.plugins.iter() {
-                        if plugin.matches(&term) {
-                            self.latest_seq
-                                .lock()
-                                .unwrap()
-                                .insert(plugin.name.clone(), self.current_seq);
-                            if let Some(on_enter) = &plugin.on_enter {
-                                let on_enter = on_enter.clone();
-                                let term = term.clone();
-                                let seq = self.current_seq;
-                                let tx_ui = self.tx_ui.clone();
-                                let plugin_name = plugin.name.clone();
-
-                                std::thread::spawn(move || {
-                                    CURRENT_SEQ.with(|s| *s.borrow_mut() = seq);
-                                    CURRENT_PLUGIN_NAME
-                                        .with(|s| *s.borrow_mut() = plugin_name.clone());
-
-                                    let _ = tx_ui.send_blocking(PluginUiEvent::Processing {
-                                        plugin_name: plugin_name.clone(),
-                                        state: true,
-                                        seq,
-                                    });
-                                    let _ = on_enter.call::<()>(term);
-                                    let _ = tx_ui.send_blocking(PluginUiEvent::Processing {
-                                        plugin_name,
-                                        state: false,
-                                        seq,
-                                    });
-                                });
-                            }
+                    for handle in self.plugins.values() {
+                        if handle.info.has_enter && handle.info.matches(&term) {
+                            handle.latest_seq.store(self.current_seq, Ordering::Relaxed);
+                            let _ = handle.tx.send(PluginWorkerMsg::Enter {
+                                term: term.clone(),
+                                seq: self.current_seq,
+                            });
                         }
                     }
                 }
@@ -511,56 +517,47 @@ impl PluginLoader {
                     plugin_name,
                     payload,
                 } => {
-                    if let Some(plugin) = self.plugins.get(&plugin_name) {
-                        if let Some(on_activate) = &plugin.on_activate {
-                            let _ = on_activate.call::<()>(payload);
-                        }
+                    if let Some(handle) = self.plugins.get(&plugin_name) {
+                        let _ = handle.tx.send(PluginWorkerMsg::Activate { payload });
                     }
+                }
+                MessageToPlugins::Reload => {
+                    self.reload();
                 }
             }
         }
     }
 
-    fn load(&mut self, filepath: std::path::PathBuf) {
-        if let Some(ext) = filepath.extension() {
-            if ext == "lua" {
-                if let Ok(mut f) = std::fs::File::open(&filepath) {
-                    let mut file_content = String::new();
-                    match f.read_to_string(&mut file_content) {
-                        Ok(_) => match self.ctxt.load(&file_content).eval::<LuaTable>() {
-                            Ok(table) => {
-                                if table.raw_get::<LuaString>("name").is_ok()
-                                    && table.raw_get::<LuaInteger>("api_version").is_ok()
-                                {
-                                    match Plugin::from_table(table) {
-                                        Ok(plug) => {
-                                            let name = plug.name.clone();
-                                            if self.plugins.get(&name).is_none() {
-                                                self.plugins.insert(name, plug);
-                                            } else {
-                                                warn!(
-                                                    "A plugin named ({}) has already been loaded from ({})",
-                                                    name,
-                                                    filepath.display()
-                                                );
-                                            }
-                                        }
-                                        Err(e) => {
-                                            error!("{:?}", e);
-                                        }
-                                    }
-                                } else {
-                                    error!("Uncompatible plugin format {}", filepath.display());
-                                }
-                            }
-                            Err(e) => {
-                                error!("{:?}", e);
-                            }
-                        },
-                        Err(e) => {
-                            error!("{:?}", e);
-                        }
+    fn reload(&mut self) {
+        info!("Reloading plugins...");
+        for (_, handle) in self.plugins.drain() {
+            let _ = handle.tx.send(PluginWorkerMsg::Shutdown);
+        }
+        self.lookup();
+        let _ = self
+            .tx_ui
+            .send_blocking(PluginUiEvent::PluginsReloaded(self.get_plugins()));
+    }
+
+    fn load(&mut self, filepath: PathBuf) {
+        if filepath.extension().is_some_and(|ext| ext == "lua") {
+            match spawn_plugin_worker(filepath.clone(), self.config_dir.clone(), self.tx_ui.clone())
+            {
+                Ok(handle) => {
+                    let name = handle.info.name.clone();
+                    if self.plugins.contains_key(&name) {
+                        warn!(
+                            "A plugin named ({}) has already been loaded from ({})",
+                            name,
+                            filepath.display()
+                        );
+                        let _ = handle.tx.send(PluginWorkerMsg::Shutdown);
+                    } else {
+                        self.plugins.insert(name, handle);
                     }
+                }
+                Err(e) => {
+                    error!("Failed to load plugin {}: {}", filepath.display(), e);
                 }
             }
         }
@@ -572,12 +569,10 @@ impl PluginLoader {
         let plugins_dir = config_dir.join("plugins");
         if plugins_dir.exists() && plugins_dir.is_dir() {
             if let Ok(files_path) = std::fs::read_dir(plugins_dir) {
-                for filepath in files_path {
-                    if filepath.is_ok() {
-                        let p = filepath.unwrap().path();
-                        if p.is_file() {
-                            self.load(p);
-                        }
+                for entry in files_path.flatten() {
+                    let p = entry.path();
+                    if p.is_file() {
+                        self.load(p);
                     }
                 }
             }

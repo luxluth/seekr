@@ -55,10 +55,10 @@ that allow to make queries like `3 feet to meters` -> `0.9144 meter (length)`
 
 ## Plugin System
 
-- [ ] Isolate Lua VMs per plugin or use a bounded worker pool instead of spawning a thread per keystroke on a shared VM
-- [ ] Add hot-reload support for plugins, configuration, and `style.css` without restarting `seekr`
+- [x] Isolate Lua VMs per plugin or use a bounded worker pool instead of spawning a thread per keystroke on a shared VM
+- [x] Add hot-reload support for plugins, configuration, and `style.css` without restarting `seekr`
 
 ## Code Quality & Testing
 
-- [ ] Replace `IN_MACRO_MODE` global and CSS-class macro key storage in `src/main.rs` with a dedicated `UiState` struct
-- [ ] Add unit and integration tests for config/macro parsing, `get_exec`, `should_index`, and search ranking
+- [x] Replace `IN_MACRO_MODE` global and CSS-class macro key storage in `src/main.rs` with a dedicated `UiState` struct
+- [x] Add unit and integration tests for config/macro parsing, `get_exec`, `should_index`, and search ranking

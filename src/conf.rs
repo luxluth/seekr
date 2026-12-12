@@ -331,3 +331,59 @@ pub fn init_config_dir() -> std::path::PathBuf {
 
     return config_file;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_macro_name_parse() {
+        let with_display = MacroName::parse("ddg | DuckDuckGo");
+        assert_eq!(with_display.invoke_name, "ddg");
+        assert_eq!(with_display.display_name, "DuckDuckGo");
+
+        let plain = MacroName::parse("google");
+        assert_eq!(plain.invoke_name, "google");
+        assert_eq!(plain.display_name, "google");
+    }
+
+    #[test]
+    fn test_config_get_conf_parses_sections() {
+        let tmp = std::env::temp_dir().join("seekr_test_conf.conf");
+        std::fs::write(
+            &tmp,
+            r#"
+[general]
+terminal = ghostty
+args = -e --title=seekr
+theme = WhiteSur
+
+[file-indexer]
+include_directories = /tmp/a, /tmp/b
+exclude_directories = cache, tmp
+
+[gtk-layer-shell]
+active = true
+top = 20
+left = 10
+
+[macros]
+ddg|DuckDuckGo = xdg-open https://duckduckgo.com/?q={ENTRY}
+"#,
+        )
+        .unwrap();
+
+        let (general, macros, layer, indexer) = Config::get_conf(&tmp);
+        assert_eq!(general.terminal, "ghostty");
+        assert_eq!(general.args, vec!["-e", "--title=seekr"]);
+        assert_eq!(general.theme, "WhiteSur");
+        assert_eq!(indexer.include_directories, vec!["/tmp/a", "/tmp/b"]);
+        assert_eq!(indexer.exclude_directories, vec!["cache", "tmp"]);
+        assert!(layer.active);
+        assert_eq!(layer.top, 20);
+        assert_eq!(layer.left, 10);
+        assert_eq!(macros.get("ddg").unwrap().0.display_name, "DuckDuckGo");
+
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
